@@ -28,6 +28,31 @@ const tabs=await js('('+async function(){
 return {heroAndLogoRetained:true,sidebarAndFocusedNavRetained:true,tabOpacity:opacity,scrollPreserved:scroll,staleTabSuppressed:true,inputUnblocked:true,otherTitleReplaced:true};
 }.toString()+')()');
 await wait(250);fs.writeFileSync(path.join(out,'title.png'),(await win.webContents.capturePage()).toPNG());
+await win.webContents.insertCSS(fs.readFileSync(path.join(root,'src/filler.css'),'utf8'));
+await js(fs.readFileSync(path.join(root,'src/filler.js'),'utf8')+';void 0;');
+const refreshStart=source.indexOf('  refresh() {'),refreshEnd=source.indexOf('  back()',refreshStart);
+await js('App.refresh=({'+source.slice(refreshStart,refreshEnd).trim().replace(/,$/,'')+'}).refresh;void 0;');
+const refreshFrames=await js('('+async function(){
+ const wait=ms=>new Promise(r=>setTimeout(r,ms)),original=html,previousAfter=Views.animeAfter;
+ globalThis.html=params=>{const template=document.createElement('template');template.innerHTML=original(params);template.content.querySelector('.fixture-panel').outerHTML='<button class="ep-sort">Oldest first</button><div class="ep-list"><article class="ep" data-num="1"><div class="thumb"></div><h3>Generated episode</h3></article></div>';return template.innerHTML;};
+ Views.anime=async params=>html(params);FillerEpisodes.read=async()=>new Map();App.settings.episodeFiller={'al:2':{indicators:false,hide:false}};
+ Views.animeAfter=async(params,rid,options)=>{previousAfter(params,rid,options);await FillerEpisodes.mount({id:params.id},rid);};
+ const root=document.querySelector('#main');root.classList.remove('manual-scroll');root.scrollTop=0;
+ const frames=[];
+ for(let cycle=0;cycle<3;cycle++){
+  await App.refresh();const panel=root.querySelector('.detail-main'),nav=panel.querySelector('.title-sections');
+  TitlePanels.commit({root,panel,nav},html(App.params),{animate:false});await Views.animeAfter(App.params,App.renderId,{retainedTitle:true});
+  for(const delay of [0,35,70,110]){
+   if(delay)await wait(delay);const controls=root.querySelector('.filler-tools');let opacity=1;const animations=[];
+   for(let el=controls;el&&el!==root.parentElement;el=el.parentElement){const style=getComputedStyle(el);opacity*=Number(style.opacity);if(style.animationName!=='none')animations.push(style.animationName);}
+   const contentAnimations=[...panel.children].filter(el=>el!==nav).map(el=>getComputedStyle(el).animationName).filter(name=>name!=='none');
+   const state={cycle,delay,controls:root.querySelectorAll('.filler-tools').length,buttons:root.querySelectorAll('[data-filler]').length,opacity,animations,contentAnimations};
+   if(state.controls!==1||state.buttons!==2||opacity!==1||animations.length||contentAnimations.length)throw Error('Refresh replayed episode-area motion: '+JSON.stringify(state));frames.push(state);
+  }
+ }
+ return frames;
+}.toString()+')()');
+fs.writeFileSync(path.join(out,'refresh-filler.png'),(await win.webContents.capturePage()).toPNG());
 const reduced=async body=>js('('+async function(body){document.body.classList.toggle('reduce-motion',body);await App.nav('anime',{id:'al:3'});return getComputedStyle(document.querySelector('.detail-hero')).animationName;}.toString()+')('+body+')');
 if(await reduced(true)!=='none')throw Error('App reduced motion animated');await js('document.body.classList.remove("reduce-motion");void 0;');await media('reduce');if(await reduced(false)!=='none')throw Error('OS reduced motion animated');
 await media('no-preference');await js('document.body.style.background="#101015";document.querySelector("#main").className="";document.querySelector("#main").innerHTML='+JSON.stringify('<div style="padding:40px"><h2>Loading shelf fixture</h2><div class="sk-rail" style="width:min(520px,100%);margin-top:20px">'+Array.from({length:7},()=>'<div class="sk-card"><div class="skel sk-poster"></div><div class="skel sk-line"></div></div>').join('')+'</div></div>')+';void 0;');await wait(80);
@@ -35,7 +60,7 @@ const clipping=await js('(()=>{const rail=document.querySelector(".sk-rail"),pos
 const a=await win.webContents.capturePage();await wait(180);const b=await win.webContents.capturePage(),pa=a.toBitmap(),pb=b.toBitmap(),width=a.getSize().width;for(const x of [Math.floor(clipping.left)-3,Math.ceil(clipping.right)+3])for(let y=Math.ceil(clipping.top);y<Math.floor(clipping.bottom);y++){const n=(y*width+x)*4;if(!pa.subarray(n,n+4).equals(pb.subarray(n,n+4)))throw Error('Animated paint escaped shelf gutter');}fs.writeFileSync(path.join(out,'shimmer.png'),b.toPNG());
 win.setContentSize(480,800);await wait(100);const narrow=await js('(()=>{const root=document.querySelector("#main"),r=document.querySelector(".sk-rail").getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&root.scrollWidth<=root.clientWidth})()');if(!narrow)throw Error('Narrow shelf overflow');fs.writeFileSync(path.join(out,'shimmer-narrow.png'),(await win.webContents.capturePage()).toPNG());
 await media('reduce');const shimmerReduced=await js('getComputedStyle(document.querySelector(".sk-poster")).animationName');if(shimmerReduced!=='none')throw Error('Reduced-motion shimmer still animated');
-fs.writeFileSync(path.join(out,'result.json'),JSON.stringify({initial,tabs,clipping,shimmerGuttersStable:true,narrowShelfContained:narrow,appAndOSReducedMotion:true},null,2));console.log('Native page motion check passed');win.destroy();app.exit(0);
+fs.writeFileSync(path.join(out,'result.json'),JSON.stringify({initial,tabs,refreshFrames,clipping,shimmerGuttersStable:true,narrowShelfContained:narrow,appAndOSReducedMotion:true},null,2));console.log('Native page motion check passed');win.destroy();app.exit(0);
 }catch(error){console.error(error);app.exit(1);}});
 `);
 const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;const result=spawnSync(path.resolve(binary),[path.join(dir,'probe.cjs')],{env,windowsHide:true,encoding:'utf8',timeout:25000});process.stdout.write(result.stdout||'');if(result.status!==0||!result.stdout?.includes('Native page motion check passed')){process.stderr.write(result.stderr||String(result.error));process.exit(1);}

@@ -16,6 +16,34 @@ test('only same-title quiet tab changes may retain mounted title content',()=>{
 test('tab commit retains original navigation and replaces only panel content with current semantics',()=>{
  const f=fixture(),state=f.helper.prepare('anime',{id:1},'anime',{id:1,tab:'discussion'},true,f.root);assert.ok(f.helper.commit(state,'next'));assert.ok(f.removed);assert.equal(f.appended[0],f.freshContent);assert.equal(f.freshContent.classList.animation,'title-panel-enter');assert.equal(f.buttons[1].attrs['aria-current'],'page');assert.equal(f.buttons[0].attrs['aria-current'],'false');assert.equal(state.nav,f.nav);
 });
+
+test('background refresh commits do not replay a tab entrance',()=>{
+ const f=fixture(),state={root:f.root,panel:f.panel,nav:f.nav};assert.ok(f.helper.commit(state,'next',{animate:false}));
+ assert.equal(f.freshContent.classList.animation,undefined);assert.equal(f.appended[0],f.freshContent);
+});
+
+test('quiet refresh stabilizes rows without decoded artwork, while deliberate tab entrances remain enabled',()=>{
+ const f=fixture(),classes=[],rows=[{classList:{add:name=>classes.push(name)}},{classList:{add:name=>classes.push(name)}}],next={querySelectorAll:selector=>selector==='.ep-list .ep'?rows:[]},root={querySelectorAll:()=>[]};
+ f.helper.preserveEpisodeImages(root,next);assert.deepEqual(classes,['episode-refresh-stable','episode-refresh-stable']);
+ classes.length=0;f.helper.preserveEpisodeImages(root,next,{quiet:false});assert.deepEqual(classes,[]);
+});
+
+test('matching episode artwork reuses decoded image pixels without retaining old handlers',()=>{
+ const f=fixture(),removed=[],image={complete:true,naturalWidth:640,hidden:false,style:{},classList:{contains:()=>true},_thumbKey:'old',_thumbAttempt:2,onload(){},onerror(){}};let replacement;
+ let rowClass;
+ const old={dataset:{episodeArt:'al:1|7'},querySelector:()=>image},next={dataset:{episodeArt:'al:1|7'},querySelector:()=>({replaceWith:img=>replacement=img}),classList:{remove:name=>removed.push(name)},closest:()=>({classList:{add:name=>rowClass=name}})};
+ f.helper.preserveEpisodeImages({querySelectorAll:()=>[old]},{querySelectorAll:()=>[next]});
+ assert.equal(replacement,image);assert.equal(image._thumbKey,undefined);assert.equal(image._thumbAttempt,3);assert.equal(image.onload,null);assert.equal(image.onerror,null);assert.deepEqual(removed,['thumb-pending','thumb-unavailable']);
+ assert.equal(rowClass,'episode-art-retained');
+});
+test('unloaded previews and different title or episode keys never transfer',()=>{
+ for(const patch of [{complete:false},{naturalWidth:0},{hidden:true},{style:{visibility:'hidden'}},{classList:{contains:()=>false}}]){
+  const f=fixture(),image={complete:true,naturalWidth:640,hidden:false,style:{},classList:{contains:()=>true},...patch};let moved=false;
+  const old={dataset:{episodeArt:'al:1|7'},querySelector:()=>image},next={dataset:{episodeArt:'al:1|7'},querySelector:()=>({replaceWith:()=>moved=true}),classList:{remove(){}}};
+  f.helper.preserveEpisodeImages({querySelectorAll:()=>[old]},{querySelectorAll:()=>[next]});assert.equal(moved,false);
+ }
+ for(const key of ['al:2|7','al:1|8']){const f=fixture();let moved=false;f.helper.preserveEpisodeImages({querySelectorAll:()=>[{dataset:{episodeArt:'al:1|7'},querySelector:()=>({complete:true,naturalWidth:640,style:{},classList:{contains:()=>true}})}]},{querySelectorAll:()=>[{dataset:{episodeArt:key},querySelector:()=>({replaceWith:()=>moved=true})}]});assert.equal(moved,false);}
+});
 test('disconnected/replaced panels and incompatible tabs fail closed before any mutation',()=>{
  const f=fixture(),state=f.helper.prepare('anime',{id:1},'anime',{id:1,tab:'discussion'},true,f.root);f.panel.isConnected=false;assert.equal(f.helper.commit(state,'next'),false);f.panel.isConnected=true;f.freshButtons.pop();assert.equal(f.helper.commit(state,'next'),false);assert.equal(f.removed,false);assert.equal(f.appended.length,0);
 });
@@ -33,7 +61,7 @@ test('late episode availability keeps its navigation mounted and reuses existing
  for(const retained of [true,false]){
   const replaced=[],panel={querySelector:()=>({})},root={querySelector:()=>panel};let options,commits=0;
   const document={querySelector:selector=>selector==='#main'?root:{replaceWith:()=>replaced.push(selector)},createElement:()=>({content:{querySelector:()=>({})}})};
-  const paint=vm.runInNewContext(text.slice(a,b)+';paintRemoteEpisodes',{document,App:{renderId:1,stale:()=>false,remoteEpisodeSnapshot:{id:'al:1',values:[]}},remotePlaybackProvider:()=> 'anikoto',TitlePanels:{commit:state=>{assert.equal(state.panel,panel);commits++;return retained;}},Views:{anime:async()=>'',animeAfter:(_p,_id,value)=>{options=value;}},console});
+  const paint=vm.runInNewContext(text.slice(a,b)+';paintRemoteEpisodes',{document,App:{renderId:1,stale:()=>false,remoteEpisodeSnapshot:{id:'al:1',values:[]}},remotePlaybackProvider:()=> 'anikoto',TitlePanels:{commit:(state,_html,options)=>{assert.equal(state.panel,panel);assert.equal(options?.animate,false);commits++;return retained;}},Views:{anime:async()=>'',animeAfter:(_p,_id,value)=>{options=value;}},console});
   await paint();assert.equal(commits,1);assert.equal(replaced.includes('.detail-main'),!retained);assert.ok(replaced.includes('.hero-actions'));assert.equal(options.retainedTitle,true);
  }
 });

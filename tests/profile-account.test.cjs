@@ -24,6 +24,27 @@ test('successful key sign-in clears old account cards, conversations and publish
  await f.api.verifyAndSignIn('adk_'+'5'.repeat(64));assert.equal(f.ctx.App.myCard,null);assert.equal(f.ctx.App.myCardWho,null);assert.equal(f.ctx.Friends.rows.length,0);assert.equal(f.ctx.Friends.messages.length,0);assert.equal(f.ctx.Friends.me,null);assert.equal(f.cloud.publishedAt,0);
 });
 function providerFixture(){const f=fixture();f.ctx.AniList={loggedIn:()=>true,userId:42,token:'provider-fixture'};f.ctx.Kitsu={loggedIn:()=>false};f.ctx.window.native.set=async(key,value)=>f.mutations.push([key,value]);return f;}
+
+test('verified key and provider switches revoke the old watch session before replacing identity or credentials',async()=>{
+ for(const provider of [false,true]){const f=providerFixture();let verified=false;f.ctx.httpUncached=async()=>{verified=true;return {session:'new-session',me:{handle:'new'}};};f.ctx.WatchTogether={async revokeDevice(){assert(verified);assert.equal(f.local.token,'old-key');assert.equal(f.cloud.identity,'anideck:old');f.mutations.push('watch-revoked');}};
+  if(provider)await f.api.verifyProviderAndSignIn('anilist');else await f.api.verifyAndSignIn('adk_'+'7'.repeat(64));assert.equal(f.mutations[0],'watch-revoked');assert.equal(f.cloud.session,'new-session');
+ }
+});
+
+test('unconfirmed watch revocation leaves the old profile and recovery key intact and allows retry',async()=>{
+ for(const provider of [false,true]){const f=providerFixture();f.ctx.WatchTogether={async revokeDevice(){throw Error('Could not confirm server sign-out.');}};const run=()=>provider?f.api.verifyProviderAndSignIn('anilist'):f.api.verifyAndSignIn('adk_'+'8'.repeat(64));await assert.rejects(run(),/confirm server sign-out/);assert.equal(f.local.token,'old-key');assert.equal(f.cloud.identity,'anideck:old');assert.equal(f.cloud.me.handle,'old');assert.equal(f.mutations.length,0);assert.equal(f.api.signingIn,false);f.ctx.WatchTogether.revokeDevice=async()=>{};await run();assert.equal(f.cloud.me.handle,'new');}
+});
+
+test('cancelled or stale switches after watch revocation cannot overwrite identity or credentials',async()=>{
+ for(const mode of ['cancelled','identity','provider-token']){const f=providerFixture();let active=true;f.ctx.WatchTogether={async revokeDevice(){if(mode==='cancelled')active=false;if(mode==='identity')f.cloud.identity='anideck:other';if(mode==='provider-token')f.ctx.AniList.token='changed';}};await assert.rejects(f.api.verifyProviderAndSignIn('anilist',{active:()=>active}),/cancelled|changed/);assert.equal(f.local.token,'old-key');assert.equal(f.cloud.me.handle,'old');assert.equal(f.mutations.length,0);}
+});
+
+test('same-identity recovery and failed new-key verification do not revoke a working watch session',async()=>{
+ const f=providerFixture();let revoked=0;f.ctx.WatchTogether={async revokeDevice(){revoked++;}};
+ f.cloud.identity='anilist:42';await f.api.verifyProviderAndSignIn('anilist');assert.equal(revoked,0);
+ const key='adk_'+'9'.repeat(64);f.cloud.identity='anideck:old';f.local.token=key;await f.api.verifyAndSignIn(key);assert.equal(revoked,0);
+ f.ctx.httpUncached=async()=>({session:'generated',me:null});await assert.rejects(f.api.verifyAndSignIn('adk_'+'a'.repeat(64)));assert.equal(revoked,0);
+});
 test('explicit provider recovery restores the existing profile without changing device credentials or entries',async()=>{
  const f=providerFixture();f.ctx.httpUncached=async(url,options)=>{assert(url.endsWith('/v1/session'));assert.deepEqual(JSON.parse(JSON.stringify(options.json)),{provider:'anilist',token:'provider-fixture'});return {session:'verified-provider-session',me:{handle:'existing'}};};
  await f.api.verifyProviderAndSignIn('anilist');assert.equal(f.cloud.identity,'anilist:42');assert.equal(f.cloud.me.handle,'existing');assert.equal(f.cloud.session,'verified-provider-session');assert.equal(f.local.token,'old-key');assert.deepEqual(f.local.coll,[{title:'kept'}]);assert(!f.mutations.includes('recover'));assert.deepEqual(f.mutations[0],['anideckSocialOwner','anilist:42']);

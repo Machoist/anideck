@@ -114,8 +114,9 @@ const FillerEpisodes = {
       status.textContent=!loading&&enabled&&verified&&filler?(hidden?hidden+' filler episodes hidden':filler+' confirmed filler episode'+(filler===1?'':'s')+' in this range'):'';
       status.hidden=!status.textContent;
       controls.classList.toggle('data-loading',loading);
+      controls.setAttribute('aria-busy',String(loading));
       controls.querySelector('.filler-retry').hidden=true;
-      controls.querySelectorAll('[data-filler]').forEach(button=>{const on=preference[button.dataset.filler];button.setAttribute('aria-pressed',String(on));button.querySelector('.filler-value').textContent=!on?'Off':loading?'Loading':button.dataset.filler==='hide'&&hidden?hidden+' hidden':'On';});
+      controls.querySelectorAll('[data-filler]').forEach(button=>{const on=preference[button.dataset.filler];button.setAttribute('aria-pressed',String(on));button.querySelector('.filler-value').textContent=!on?'Off':button.dataset.filler==='hide'&&hidden?hidden+' hidden':'On';});
       let empty=panel.querySelector('.filler-empty');
       if(connected&&hidden===connected){if(!empty){empty=document.createElement('p');empty.className='filler-empty';empty.textContent='All episodes in this range are marked filler. Turn off “Hide filler” above to show all episodes.';list.after(empty);}}
       else empty?.remove();

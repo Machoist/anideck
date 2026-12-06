@@ -66,17 +66,15 @@ const getStore = () => (store ??= readJson(STORE_FILE(), {}));
 const saveStore = () => writeJson(STORE_FILE(), getStore());
 
 // ---------- encrypted secrets (login tokens) ----------
-function readSecrets() {
+function readSecret(key) {
   const raw = readJson(SECRETS_FILE(), {});
-  const out = {};
-  for (const [k, v] of Object.entries(raw)) {
-    try {
-      out[k] = safeStorage.isEncryptionAvailable()
-        ? safeStorage.decryptString(Buffer.from(v, 'base64'))
-        : Buffer.from(v, 'base64').toString('utf8');
-    } catch { /* unreadable entry, skip */ }
-  }
-  return out;
+  if(typeof key!=='string'||!raw||typeof raw!=='object'||Array.isArray(raw)||!Object.prototype.hasOwnProperty.call(raw,key)||typeof raw[key]!=='string')return null;
+  // A single-key read must not decrypt unrelated credentials or retain plaintext in a cache.
+  try {
+    return safeStorage.isEncryptionAvailable()
+      ? safeStorage.decryptString(Buffer.from(raw[key], 'base64'))
+      : Buffer.from(raw[key], 'base64').toString('utf8');
+  } catch { return null; }
 }
 function writeSecret(key, value) {
   const raw = readJson(SECRETS_FILE(), {});
@@ -113,6 +111,11 @@ function createWindow() {
     },
   });
   mainWin = win;
+  // Source and installed windows can coexist; keep the source identity visible after navigation.
+  if(!app.isPackaged&&!smokeTest){
+    win.setTitle('[Development] AniDeck');
+    win.on('page-title-updated',(event,title)=>{event.preventDefault();win.setTitle('[Development] '+title);});
+  }
   win.on('closed',()=>discordPresence.disconnect());
   win.webContents.on('render-process-gone',()=>discordPresence.disconnect());
   win.webContents.on('did-start-navigation',(_event,_url,_inPlace,isMainFrame)=>{if(isMainFrame)discordPresence.disconnect();});
@@ -777,7 +780,7 @@ ipcMain.handle('discord:presence', (event,action,payload)=>{
  return action==='configure'?status:discordPresence.status();
 });
 app.on('before-quit',()=>discordPresence.disconnect());
-ipcMain.handle('secret:get', (_e, key) => readSecrets()[key] ?? null);
+ipcMain.handle('secret:get', (_e, key) => readSecret(key));
 ipcMain.handle('secret:set', (_e, key, value) => { if(!value)discordPresence.revoke();writeSecret(key, value); return true; });
 
 // ---------- Cloudflare fallback ----------
@@ -986,8 +989,8 @@ app.on('before-quit', () => { casting.stop(); });
 ipcMain.handle('website:open', async (_e, animeId) => {
   try {
     // Check if user is signed into AniList
-    const anilistToken = await readSecrets().anilistAuth;
-    const kitsuToken = await readSecrets().kitsuAuth;
+    const anilistToken = readSecret('anilistAuth');
+    const kitsuToken = anilistToken ? null : readSecret('kitsuAuth');
 
     let url = '';
 

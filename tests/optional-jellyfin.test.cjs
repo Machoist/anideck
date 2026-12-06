@@ -41,10 +41,11 @@ test('request history, sending, and navigation are available only with a connect
 });
 test('Account labels distinguish the optional Jellyfin library and its local server address',async()=>{
  let connected=false;
- const ctx={App:{settings:{},libraries:[],update:{},libraryMode:()=> 'auto'},window:{native:{config:async()=>({}),get:async()=>'',version:async()=> 'test'}},Tracker:{name:'AniList'},Jellyfin:{connected:()=>connected,userName:'Viewer',server:'http://jellyfin'},Requests:{enabled:()=>connected},ACCENTS:{},KEY_ACTIONS:[],CHANGELOG:[{v:'test'}],GITHUB_URL:'https://example.com',icon:()=>'',esc:x=>String(x??''),trackerRows:()=>'',accountProfileCard:()=>'',shuffleLabel:()=>'',updateText:()=>''};
+ let refreshes=0;
+ const ctx={App:{settings:{},libraries:[],items:{},update:{},libraryMode:()=> 'auto',async refreshLibrary(){refreshes++; this.libraries=[{Id:'1',Name:'Fixture library'}];this.libraryLoadedAt=1;}},window:{native:{config:async()=>({}),get:async()=>'',version:async()=> 'test'}},Tracker:{name:'AniList'},Jellyfin:{connected:()=>connected,userName:'Viewer',server:'http://jellyfin'},Requests:{enabled:()=>connected},ACCENTS:{},KEY_ACTIONS:[],CHANGELOG:[{v:'test'}],GITHUB_URL:'https://example.com',icon:()=>'',esc:x=>String(x??''),trackerRows:()=>'',accountProfileCard:()=>'',shuffleLabel:()=>'',updateText:()=>''};
  vm.runInNewContext(app.slice(app.indexOf('function spotlightDuration('),app.indexOf('function queueArtworkScore(')),ctx);
  const render=method('settings',ctx);let html=await render();assert(html.includes('Jellyfin library'));assert(html.includes('data-act="jellyLogin"'));assert(!html.includes('id="lan"'));assert(!html.includes('<h3>Requests</h3>'));
- connected=true;html=await render();assert(html.includes('Jellyfin home network address'));assert(html.includes('This only affects Jellyfin library playback'));assert(html.includes('data-act="jellyLogout"'));assert(html.includes('<h3>Requests</h3>'));
+ connected=true;html=await render();assert(html.includes('Jellyfin home network address'));assert(html.includes('This only affects Jellyfin library playback'));assert(html.includes('data-act="jellyLogout"'));assert(html.includes('<h3>Requests</h3>'));assert.equal(refreshes,1);assert.match(html,/Fixture library/);assert.doesNotMatch(html,/Only anime gets Kitsu tracking|No libraries found/);
 });
 test('Kitsu sign-in also finishes onboarding without asking for Jellyfin',async()=>{
  const elements=Object.fromEntries(['k-user','k-pass','k-go','k-err','k-cancel','k-new','kitsu-form','login'].map(id=>[id,{value:'value',hidden:false,focus(){}}]));
@@ -65,4 +66,46 @@ test('catalog playback updates its tracker without sending any Jellyfin watched 
 test('disconnected library after-render does not bind missing controls',()=>{
  const start=app.indexOf('  libraryAfter() {'),end=app.indexOf('\n  },',start);
  const after=vm.runInNewContext('({'+app.slice(start,end)+'\n}}).libraryAfter',{Jellyfin:{connected:()=>false},$:()=>null});assert.doesNotThrow(()=>after());
+});
+
+test('Jellyfin connection form uses a generic example and only prefills a saved server', () => {
+  const Jellyfin = { remoteServer: '' };
+  const element = { focus() {} };
+  let html;
+  const connect = method('jellyfinLogin', { Jellyfin, esc: String, $: () => element });
+  const instance = { config: { jellyfinUrl: 'https://private.example.org' }, modal: value => { html = value; } };
+  connect.call(instance);
+  assert.match(html, /id="j-server" value="" placeholder="https:\/\/jellyfin\.example\.com"/);
+  assert.doesNotMatch(html, /private\.example\.org/);
+  Jellyfin.remoteServer = 'https://saved.example.org';
+  connect.call(instance);
+  assert.match(html, /value="https:\/\/saved\.example\.org"/);
+});
+
+test('Requests refreshes stale library data and keeps fulfilled requests out of Waiting', async () => {
+  const entries = [
+    { kitsuId: 'new', title: 'New arrival', at: 1 },
+    { kitsuId: 'old', title: 'Previously fulfilled', at: 1, addedAt: 2 },
+    { kitsuId: 'pending', title: 'Still pending', at: 1 },
+  ];
+  let refreshed = false;
+  const marked = [];
+  const render = method('requests', {
+    Requests: {
+      enabled: () => true,
+      list: async () => entries,
+      webhook: async () => 'configured',
+      markAdded: async id => { marked.push(id); },
+    },
+    App: { refreshLibrary: async () => { refreshed = true; }, requestHit: row => refreshed && row.kitsuId === 'new' ? { Id: 'library-item' } : null },
+    esc: value => String(value ?? ''),
+  });
+
+  const html = await render.call({});
+  const [waiting, added] = html.split('<h2>Added to the library</h2>');
+  assert.deepEqual(marked, ['new']);
+  assert.match(waiting, /<h2>Waiting<\/h2>[\s\S]*Still pending/);
+  assert.doesNotMatch(waiting, /New arrival|Previously fulfilled/);
+  assert.match(added, /New arrival[\s\S]*Previously fulfilled/);
+  assert.doesNotMatch(added, /Waiting to be added/);
 });

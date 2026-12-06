@@ -39,9 +39,21 @@ await js('seed([101]);FillerEpisodes.read=async()=>new Map();FillerEpisodes.moun
 if(!await js('document.querySelector(".filler-status").hidden&&document.querySelector(".filler-status").textContent===""&&document.querySelector(".filler-retry").hidden&&!document.querySelector(".ep").hidden&&!document.querySelector(".episode-classification")&&![...document.querySelectorAll(".filler-value")].some(x=>x.textContent==="Waiting")'))throw Error('Unknown filler should stay quiet and preserve episodes');
 await js('seed([101]);FillerEpisodes.read=async()=>{const rows=new Map();rows.guideReady=true;return rows;};FillerEpisodes.mount({id:10,al:{id:30}},1)');
 if(!await js('document.querySelector(".filler-status").hidden&&!document.querySelector(".ep").hidden&&!document.querySelector(".episode-classification")'))throw Error('No filler should look like normal episodes');
+const refreshLabels=await js('('+async function(){
+ const snapshots=[];App.settings.episodeFiller[10]={indicators:true,hide:false};
+ for(let cycle=0;cycle<3;cycle++){
+  seed([101]);let release;FillerEpisodes.read=()=>new Promise(resolve=>release=resolve);const pending=FillerEpisodes.mount({id:10,al:{id:30}},1);
+  const read=()=>({labels:[...document.querySelectorAll('.filler-value')].map(x=>x.textContent),widths:[...document.querySelectorAll('[data-filler]')].map(x=>x.getBoundingClientRect().width),status:document.querySelector('.filler-status').textContent});
+  const loading=read();if(loading.labels.join(',')!=='On,Off'||loading.status)throw Error('Refresh flashed transient filler text: '+JSON.stringify(loading));
+  await new Promise(resolve=>setTimeout(resolve,30));release(new Map());await pending;const settled=read();
+  if(settled.labels.join(',')!=='On,Off'||loading.widths.some((width,i)=>Math.abs(width-settled.widths[i])>.1))throw Error('Filler refresh changed preference label geometry');
+  snapshots.push({cycle,loading,settled});
+ }
+ return snapshots;
+}.toString()+')()');
 await js('seed([26]);globalThis.release=null;FillerEpisodes.read=()=>new Promise(r=>release=r);globalThis.pending=FillerEpisodes.mount({id:10,al:{id:30}},1);App.renderId=2;release(new Map([[26,{classification:"filler"}]]));pending');
 if(await js('document.querySelector(".ep").hidden'))throw Error('Stale page changed');
-fs.writeFileSync(path.join(out,'result.json'),JSON.stringify({first,badgeLayout,showAll:true,allHiddenRecovery:true,offlineVisible:true,staleGuard:true},null,2));console.log('Native filler check passed');win.destroy();app.exit(0);
+fs.writeFileSync(path.join(out,'result.json'),JSON.stringify({first,badgeLayout,refreshLabels,showAll:true,allHiddenRecovery:true,offlineVisible:true,staleGuard:true},null,2));console.log('Native filler check passed');win.destroy();app.exit(0);
 }catch(error){console.error(error);app.exit(1);}});
 `);
 const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;const result=spawnSync(path.resolve(binary),[path.join(dir,'probe.cjs')],{env,windowsHide:true,encoding:'utf8',timeout:30000});process.stdout.write(result.stdout||'');if(result.status!==0||!result.stdout?.includes('Native filler check passed')){process.stderr.write(result.stderr||String(result.error));process.exit(1);}

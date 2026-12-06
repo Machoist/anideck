@@ -105,3 +105,15 @@ test('existing privacy and allowlist checks still apply with a valid helper',t=>
  assert.throws(()=>guard.verifyRelease(fixture(t,{pkg:p=>{p.build.files.push('config.json');}})),/allowlist/);
  assert.throws(()=>guard.verifyRelease(fixture(t,{pkg:p=>{p.build.extraResources.push({from:'secrets.json',to:'secrets.json'});}})),/public release configuration/);
 });
+
+test('failed-update hooks cannot ignore errors, lose silent defaults or continue into installation',t=>{
+ const mutations=[
+  edit('  ${OrIf} $R0 != 0','  ${OrIf} $R0 == 0'),
+  edit(' /SD IDOK',''),
+  edit('!macro customUnInstallCheck\n  !insertmacro anideckCheckPreviousUninstall','!macro customUnInstallCheck\n'),
+  edit('!macro customUnInstallCheckCurrentUser\n  !insertmacro anideckCheckPreviousUninstall','!macro customUnInstallCheckCurrentUser\n'),
+  edit('    SetErrorLevel 2\n    Quit\n  ${EndIf}\n!macroend\n\n!macro customUnInstallCheck','    SetErrorLevel 0\n  ${EndIf}\n!macroend\n\n!macro customUnInstallCheck'),
+  edit('!pragma warning pop',''),
+ ];
+ for(const nsh of mutations)assert.throws(()=>guard.verifyRelease(fixture(t,{nsh})),/installer retention policy/);
+});

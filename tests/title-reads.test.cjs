@@ -20,7 +20,7 @@ function scrollingFixture(){
  const App={view:'anime',params:{id:'1'},settings:{titleLang:'en'},renderId:1,scrollUntil:1200,stale:rid=>rid!==App.renderId},Tracker={name:'local',loggedIn:()=>true,svc:{userId:'fixture'}};
  const Views={anime:async params=>{renders++;progress=params.snapshot[2].entry.progress;if(prepare)await prepare.promise;return '<fixture>';},animeAfter:()=>{after++;}};
  const context={App,Tracker,Views,Date:{now:()=>now},setTimeout:fn=>{timers.set(++nextTimer,fn);return nextTimer;},clearTimeout:id=>timers.delete(id),queueMicrotask,
-  document:{activeElement:null,getElementById:()=>root,createElement:()=>({content:{querySelector:selector=>selector==='.detail-hero .hero-text'?text:null}})},TitlePanels:{commit:()=>{commits++;}},showTint(){}};
+  document:{activeElement:null,getElementById:()=>root,createElement:()=>({content:{querySelector:selector=>selector==='.detail-hero .hero-text'?text:null}})},TitlePanels:{commit:(_state,_html,options)=>{assert.equal(options?.animate,false);commits++;}},showTint(){}};
  const helper=vm.runInNewContext(source+';TitleReads',context),batch={id:'1',rid:1,scope:helper.scope(),values:[{id:'1'},false,{entry:{progress:1}},null],painted:true,dirty:true};helper.active=batch;
  return {helper,batch,App,Tracker,timers,get commits(){return commits;},get renders(){return renders;},get after(){return after;},get progress(){return progress;},setNow:value=>now=value,holdRender:()=>prepare=deferred(),async retry(){const jobs=[...timers.values()];timers.clear();jobs.forEach(fn=>fn());await new Promise(setImmediate);}};
 }

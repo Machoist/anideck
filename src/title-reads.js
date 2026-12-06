@@ -33,7 +33,7 @@ const TitleReads={active:null,budgetMs:160,
    for(const child of [...text.children])if(child!==oldHeading&&!child.classList.contains('hero-eyebrow'))child.remove();
    for(const child of [...fresh.children])if(child!==newHeading&&!child.classList.contains('hero-eyebrow'))text.append(child);
    const side=root.querySelector('.detail-side'),nextSide=template.content.querySelector('.detail-side');if(side&&nextSide)side.replaceWith(nextSide);
-   if((App.params.tab||'episodes')==='episodes'){const panel=root.querySelector('.detail-main'),nav=panel?.querySelector('.title-sections');if(nav)TitlePanels.commit({root,panel,nav},html);}
+   if((App.params.tab||'episodes')==='episodes'){const panel=root.querySelector('.detail-main'),nav=panel?.querySelector('.title-sections');if(nav)TitlePanels.commit({root,panel,nav},html,{animate:false});}
    showTint(root,App.showAl?.color||null);
    Promise.resolve(Views.animeAfter(App.params,batch.rid,{retainedTitle:true,metadataOnly:(App.params.tab||'episodes')!=='episodes'})).catch(()=>{});
   }finally{batch.painting=false;if(quiet)queueMicrotask(()=>{App.renderQuiet=false;});}

@@ -157,6 +157,7 @@ const Player = {
   },
 
   async open(ctx, onClose) {
+    if(typeof WatchTogether!=='undefined'&&WatchTogether.active&&!ctx.watchTogether)return toast('Leave the watch room before opening a different title.');
     if(ctx.provider==='animepahe')ctx={...ctx,provider:'hianime',streamUrl:null};
     this.bind();
     applySubStyle(this.el); // Settings → Subtitles
@@ -171,7 +172,7 @@ const Player = {
     App.markNav?.();
     this.wake();
     const vol = await window.native.get('volume');
-    if (openSeq !== this.serverSeq || this.ctx !== ctx || this.el.hidden) return;
+    if (openSeq !== this.serverSeq || this.ctx !== ctx || this.el.hidden || ctx.watchCurrent&&!ctx.watchCurrent()) return;
     if (typeof vol === 'number') this.video.volume = vol;
     this.syncVol();
     await this.load(ctx.episode, ctx.streamUrl ? { stream: { streamUrl: ctx.streamUrl, isHLS: ctx.isHLS, provider: ctx.provider } } : {});
@@ -179,6 +180,7 @@ const Player = {
 
   // stream: an already-resolved outside stream; at: start position (default: Jellyfin resume point).
   async load(episode, { stream = null, at = null, keepTracked = false } = {}) {
+    if(typeof WatchTogether!=='undefined'&&WatchTogether.interceptLoad(episode))return;
     this.teardown();
     const loadSeq = this.loadSeq;
     this.cancelNext();
@@ -389,7 +391,7 @@ const Player = {
     [...this.video.querySelectorAll('track')].forEach((t) => t.remove());
     this.buildMenus();
     this.castSource={url:s.streamUrl,isHLS:s.isHLS!==false};
-    if(typeof Cast!=='undefined'&&(Cast.ready||Cast.active)){
+    if(typeof Cast!=='undefined'&&(Cast.ready||Cast.active)&&!(typeof WatchTogether!=='undefined'&&WatchTogether.active)){
       try{await Cast.sendCurrent({at:startAt});}
       catch(error){Cast.ready=false;Cast.active=false;this.casting=null;toast(`Couldn’t send to TV: ${error.message}. Trying this PC.`, 'bad');await this.attachSource(await this.localRemoteSource(s),startAt,s.isHLS!==false);}
     }else await this.attachSource(await this.localRemoteSource(s), startAt, s.isHLS !== false);
@@ -442,21 +444,24 @@ const Player = {
     $p('p-server-menu').hidden = true;
     if (id === this.server && !this.pendingServer) return;
     const seq = ++this.serverSeq, ep = this.ctx.episode, v = this.video;
+    let loadSeq = this.loadSeq;
     this.pendingServer = id === this.server ? null : id;
     this.buildServerMenu();
     if (!this.pendingServer) return; // picked the current server again: just cancel the pending switch
     this.osd(`Switching to ${this.serverName(id)}…`);
     try {
       const stream = id === 'jellyfin' ? null : await this.resolveRemote(id, ep);
-      if (seq !== this.serverSeq || this.ctx?.episode !== ep || this.el.hidden) return; // another pick, episode change or close won
+      if (seq !== this.serverSeq || loadSeq !== this.loadSeq || this.ctx?.episode !== ep || this.el.hidden) return;
       const at = v.currentTime, wasPaused = v.paused;
       this.pendingServer = null;
       this.server = id;
       activeStreamingServer = id; // keep the show page's "Watch on" pick in sync
-      await this.load(ep, { stream, at, keepTracked: true });
-      if (wasPaused) v.pause();
+      const loading = this.load(ep, { stream, at, keepTracked: true });
+      loadSeq = this.loadSeq;
+      await loading;
+      if (wasPaused && loadSeq === this.loadSeq && !this.el.hidden) v.pause();
     } catch (e) {
-      if (seq === this.serverSeq) toast(`Couldn't switch to ${this.serverName(id)}: ${e.message}`, 'bad');
+      if (seq === this.serverSeq && loadSeq === this.loadSeq && !this.el.hidden) toast(`Couldn't switch to ${this.serverName(id)}: ${e.message}`, 'bad');
     } finally {
       if (seq === this.serverSeq) { this.pendingServer = null; this.buildServerMenu(); }
     }
@@ -464,9 +469,11 @@ const Player = {
 
   async afterStart() {
     const v = this.video;
+    if(this.ctx?.watchCurrent&&!this.ctx.watchCurrent()){v.pause();return;}
     v.playbackRate = this.rate || App.settings.speed || 1;
     v.onratechange = () => { this.rate = v.playbackRate; };
-    if(this.casting){this.video.pause();this.tick();}
+    if(typeof WatchTogether!=='undefined'&&WatchTogether.active){v.pause();WatchTogether.started();}
+    else if(this.casting){this.video.pause();this.tick();}
     else if (typeof Cast !== 'undefined' && (Cast.active || Cast.ready)) await Cast.sendCurrent().catch(error => { Cast.ready = false; Cast.active = false; this.casting = null; v.play().catch(() => {}); toast(error.message, 'bad'); });
     else v.play().catch(error=>{if(!this.el.hidden){$p('p-spinner').hidden=true;toast('Couldn’t start playback: '+error.message,'bad');}});
     this.monitorStalls();
@@ -474,6 +481,7 @@ const Player = {
     this.report('start');
     clearInterval(this.reportTimer);
     this.reportTimer = setInterval(() => this.report('progress'), 10000);
+    if(typeof WatchTogether!=='undefined')WatchTogether.mount().catch(()=>{});
   },
 
   monitorStalls() {
@@ -599,9 +607,40 @@ const Player = {
   buildSpeed() {
     const cur = this.video.playbackRate || 1;
     const m = this.menuList('p-speed-menu', 'Speed', [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((x) => [x, `${Number.isInteger(x) ? x.toFixed(1) : x}×`, Math.abs(cur - x) < 0.01]));
+    m.insertAdjacentHTML('beforeend', '<button type="button" id="p-auto-skip" aria-pressed="false"><span>Auto-skip intros &amp; recaps</span><span aria-hidden="true"></span></button>');
+    this.syncAutoSkipControl();
+    const autoSkip = $p('p-auto-skip');
+    autoSkip.onclick = () => this.toggleAutoSkip();
+    autoSkip.onkeydown = (e) => {
+      if (e.key === ' ' || e.key === 'Enter') e.stopPropagation();
+    };
     m.onclick = (e) => { const b = e.target.closest('[data-v]'); if (b) { this.setSpeed(Number(b.dataset.v)); m.hidden = true; } };
   },
-  setSpeed(x) { this.video.playbackRate = x; this.osd(x === 1 ? 'Normal speed' : `${x}× speed`); },
+  syncAutoSkipControl() {
+    const button = $p('p-auto-skip');
+    if (!button) return;
+    const enabled = !!App.settings.autoSkip;
+    button.setAttribute('aria-pressed', String(enabled));
+    button.setAttribute('aria-disabled', String(!!this.autoSkipSaving));
+    button.classList.toggle('on', enabled);
+    button.lastElementChild.textContent = enabled ? 'On' : 'Off';
+  },
+  async toggleAutoSkip() {
+    if (this.autoSkipSaving) return;
+    const previous = App.settings.autoSkip;
+    this.autoSkipSaving = true;
+    App.settings.autoSkip = !previous;
+    this.syncAutoSkipControl();
+    try { await App.saveSettings(); }
+    catch {
+      App.settings.autoSkip = previous;
+      toast('Couldn’t save auto-skip preference.', 'bad');
+    } finally {
+      this.autoSkipSaving = false;
+      this.syncAutoSkipControl();
+    }
+  },
+  setSpeed(x) { if(typeof WatchTogether!=='undefined'&&WatchTogether.command('rate',{rate:x}))return;this.video.playbackRate = x; this.osd(x === 1 ? 'Normal speed' : `${x}× speed`); },
   setFit(f, quiet) {
     this.fit = f; this.video.style.objectFit = f;
     const name = { contain: 'Fit', cover: 'Fill', fill: 'Stretch' }[f];
@@ -649,18 +688,18 @@ const Player = {
       ctx.watchedUpTo = Number(e.progress) || 0;
       if (this.drawerOpen()) this.renderDrawer(true);
     }).catch(() => {});
-    ctx.zipP = (async () => { const al = await AniList.details(m.id).catch(() => null); ctx.al = al; return al?.id ? AniZip.get(al.id) : null; })()
+    const kitsuId = m.catalogKitsuId || m.id;
+    ctx.zipP = (async () => {
+      const mapping = await AniZip.episodeMapping(kitsuId, m.catalogAniListId).catch(() => null);
+      if (mapping || m.catalogAniListId) return mapping;
+      const al = await AniList.details(m.id).catch(() => null);
+      return al?.id ? AniZip.episodeMapping(kitsuId, al.id) : null;
+    })()
       .then((z) => {
         ctx.zip = z;
         if (!z || this.ctx !== ctx) return;
-        // A streamed show whose length wasn't known: list every episode that has aired (ani.zip air dates / AniList's next).
-        const known = Object.keys(z.episodes || {}).map(Number).filter((n) => { const d = Date.parse(z.episodes[n].airDate || ''); return n > 0 && (!d || d <= Date.now()); });
-        const aired = Math.max(ctx.al?.next ? ctx.al.next.episode - 1 : 0, known.length ? Math.max(...known) : 0, ctx.episode?.IndexNumber || 0);
-        if (aired > (ctx.episodes || []).length && aired <= 3000 && ctx.episode) {
-          const base = ctx.episode, have = new Map((ctx.episodes || []).map((e) => [e.IndexNumber, e]));
-          ctx.episodes = Array.from({ length: aired }, (_, i) => have.get(i + 1) || { ...base, Id: String(base.Id).replace(/-\d+$/, `-${i + 1}`), IndexNumber: i + 1, Name: `Episode ${i + 1}`, Overview: '', UserData: undefined });
-          const cur = ctx.episodes.find((e) => e.IndexNumber === base.IndexNumber); if (cur) ctx.episode = cur;
-        }
+        // Availability comes from the selected provider, not catalog air dates.
+        // Keep the selected object stable while its stream is being resolved.
         // "Episode 4" placeholders get their real names (and summaries), here and in the drawer.
         for (const ep of [...(ctx.episodes || []), ctx.episode]) {
           const e = ep && z.episodes?.[ep.IndexNumber];
@@ -676,9 +715,9 @@ const Player = {
   renderDrawer(keepScroll = false) {
     this.enrichDrawer();
     const zip = this.ctx.zip?.episodes || {};
-    // Only episodes that are out: nothing announced-but-unaired, which would open an empty player.
-    const nowT = Date.now(), aired = (ep) => { const z = zip[ep.IndexNumber], d = Date.parse(ep.PremiereDate || z?.airDate || ''); return ep.LocationType !== 'Virtual' && !(d > nowT + 3600000) && !(this.ctx.al?.next && ep.IndexNumber >= this.ctx.al.next.episode && !ep.MediaSources && String(ep.Id).startsWith('remote-')); };
-    const list = (this.ctx.episodes || []).filter((ep) => ep.Id === this.ctx.episode?.Id || aired(ep));
+    // Remote rows already come from the selected provider's episode list.
+    const nowT = Date.now(), available = (ep) => ep.LocationType !== 'Virtual' && (this.ctx.remoteOnly || !(Date.parse(ep.PremiereDate || zip[ep.IndexNumber]?.airDate || '') > nowT + 3600000));
+    const list = (this.ctx.episodes || []).filter((ep) => ep.Id === this.ctx.episode?.Id || available(ep));
     if (this.drawerNewest) list.reverse();
     const box = $p('p-drawer-list'), scroll = box.scrollTop;
     const watched = list.filter((ep) => ep.UserData?.Played || (this.ctx.watchedUpTo > 0 && ep.IndexNumber <= this.ctx.watchedUpTo)).length;
@@ -702,8 +741,8 @@ const Player = {
       const air = Date.parse(ep.PremiereDate || z.airDate || '') || 0, future = air > now;
       const meta = [future ? `Airs ${new Date(air).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}` : air ? new Date(air).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '', fmtLen(mins)].filter(Boolean).join(' · ');
       const about = (ep.Overview || z.overview || '').replace(/</g, '&lt;');
-      return `<button class="d-ep ${on ? 'on' : ''} ${played ? 'played' : ''} ${future ? 'future' : ''}" data-ep="${esc(ep.Id)}" data-n="${n}" data-title="${esc(name || (movie ? this.ctx.series?.Name : `Episode ${n}`))}" aria-current="${on?'true':'false'}" style="--i:${Math.min(i, 14)}">
-        <span class="d-thumb">${img ? `<img loading="lazy" src="${img}" alt="">` : '<span class="d-ph"></span>'}<span class="d-num">${!movie && n !== '' ? `E${n}` : ''}</span>${fmtLen(mins) ? `<span class="d-len">${fmtLen(mins)}</span>` : ''}
+      return `<button class="d-ep ${on ? 'on' : ''} ${played ? 'played' : ''} ${future && !this.ctx.remoteOnly ? 'future' : ''}" data-ep="${esc(ep.Id)}" data-n="${n}" data-title="${esc(name || (movie ? this.ctx.series?.Name : `Episode ${n}`))}" aria-current="${on?'true':'false'}" style="--i:${Math.min(i, 14)}">
+        <span class="d-thumb">${img ? `<img loading="lazy" src="${esc(img)}" alt="">` : '<span class="d-ph"></span>'}<span class="d-num">${!movie && n !== '' ? `E${n}` : ''}</span>${fmtLen(mins) ? `<span class="d-len">${fmtLen(mins)}</span>` : ''}
           ${on ? '<span class="d-playing"><i></i><i></i><i></i><i></i></span>' : played ? '<span class="d-check">✓</span>' : ''}${pct && !played ? `<span class="d-bar"><i style="width:${Math.round(pct)}%"></i></span>` : ''}</span>
         <span class="d-text">${on ? '<span class="d-now">Now playing</span>' : ''}<b>${movie ? esc(this.ctx.series?.Name || ep.Name || 'Movie') : name ? name.replace(/</g, '&lt;') : `Episode ${n}`}</b>${meta ? `<small>${meta}</small>` : ''}${about ? `<span class="d-about">${about}</span>` : ''}</span></button>`;
     }).join('');
@@ -795,6 +834,7 @@ const Player = {
   },
 
   autoSkipSegment(segment){
+    if(typeof WatchTogether!=='undefined'&&WatchTogether.active)return false;
     if(!App.settings.autoSkip||!segment||segment.type==='outro'||(this.casting?.paused??this.video.paused))return false;
     const key=[this.loadSeq,segment.type,segment.start,segment.end].join(':'),now=Date.now();
     if(this.lastAutoSkip?.key===key&&now-this.lastAutoSkip.at<2000)return true;
@@ -956,11 +996,10 @@ const Player = {
     const list = this.ctx.episodes || [];
     const i = list.findIndex((e) => e.Id === this.ctx.episode.Id);
     const next = i >= 0 ? list[i + 1] : null;
-    if (!next) return null;
-    // Not out yet (announced in Jellyfin, a future air date, or at/after AniList's next airing): no next episode.
-    const z = this.ctx.zip?.episodes?.[next.IndexNumber], air = Date.parse(next.PremiereDate || z?.airDate || '');
-    if (next.LocationType === 'Virtual' || air > Date.now() + 3600000) return null;
-    if (String(next.Id).startsWith('remote-') && this.ctx.al?.next && next.IndexNumber >= this.ctx.al.next.episode) return null;
+    if (!next || next.LocationType === 'Virtual') return null;
+    if (this.ctx.remoteOnly) return next;
+    const air = Date.parse(next.PremiereDate || this.ctx.zip?.episodes?.[next.IndexNumber]?.airDate || '');
+    if (air > Date.now() + 3600000) return null;
     return next;
   },
 
@@ -986,6 +1025,7 @@ const Player = {
 
   ended() {
     if (!this.tracked) { this.tracked = true; this.markWatched(); }
+    if(typeof WatchTogether!=='undefined'&&WatchTogether.active)return;
     const next = this.nextEpisode();
     if (next && App.settings.autoNext && !this.nextCancelled) this.playNext();
   },
@@ -1012,9 +1052,9 @@ const Player = {
     this.load(next);
   },
 
-  toggle() { if (this.casting) return Cast.command(this.casting.paused ? 'play' : 'pause'); const v = this.video; if (v.paused) v.play().catch(() => {}); else v.pause(); },
+  toggle() { if(typeof WatchTogether!=='undefined'&&WatchTogether.command(WatchTogether.session?.state?.playing?'pause':'play'))return;if (this.casting) return Cast.command(this.casting.paused ? 'play' : 'pause'); const v = this.video; if (v.paused) v.play().catch(() => {}); else v.pause(); },
   seekBy(s) { this.seekTo((this.casting?.time ?? this.video.currentTime) + s); },
-  seekTo(t) { if (this.casting) return Cast.command('seek', t); const d = this.dur(); this.video.currentTime = Math.max(0, d ? Math.min(t, d - 0.5) : t); },
+  seekTo(t) { if(typeof WatchTogether!=='undefined'&&WatchTogether.command('seek',{position:Math.max(0,Math.min(t,this.dur()||t))}))return;if (this.casting) return Cast.command('seek', t); const d = this.dur(); this.video.currentTime = Math.max(0, d ? Math.min(t, d - 0.5) : t); },
   fullscreen() { if (document.fullscreenElement) document.exitFullscreen(); else this.el.requestFullscreen().catch(() => {}); },
   syncVol() {
     const v = this.video;
@@ -1054,6 +1094,7 @@ const Player = {
   },
 
   close() {
+    if(typeof WatchTogether!=='undefined')WatchTogether.leave();
     if (typeof Cast !== 'undefined') Cast.active = false;
     this.serverSeq++;
     this.preloadKey = null;
@@ -1061,7 +1102,7 @@ const Player = {
     this.cancelNext();
     this.teardown();
     if (document.fullscreenElement) document.exitFullscreen();
-    this.el.hidden = true;
+    this.el.hidden = true; if(typeof DiscordPresence!=='undefined')DiscordPresence.browse();
     window.native.stopMediaRelay?.().catch(()=>{});
     App.markNav?.();
     const cb = this.onClose; this.onClose = null;

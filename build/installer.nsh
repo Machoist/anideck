@@ -43,3 +43,32 @@
 !macro customUnInit
   !insertmacro anideckRefuseAppDataDeletion
 !macroend
+
+; One English retry string is shared by process-close and old-uninstaller failures.
+; Do not claim that a running process is always the cause.
+!macro customHeader
+!pragma warning push
+!pragma warning disable 6030
+LangString appCannotBeClosed 1033 "AniDeck could not complete this step.$\r$\nClose AniDeck if it is running, then click Retry.$\r$\nIf this continues, choose Cancel and run the installer again."
+!pragma warning pop
+!macroend
+
+; The stock final failure MessageBox has no silent default and blocks /S updates.
+; Both supported hooks must abort on launch errors or nonzero old-uninstaller exit.
+!macro anideckCheckPreviousUninstall
+  ${If} ${Errors}
+  ${OrIf} $R0 != 0
+    DetailPrint "Previous AniDeck removal failed. Uninstaller exit code: $R0"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "AniDeck could not finish updating.$\r$\nThe previous installation could not be removed.$\r$\nClose AniDeck if it is running, then run this installer again.$\r$\nError code: $R0" /SD IDOK
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+!macroend
+
+!macro customUnInstallCheck
+  !insertmacro anideckCheckPreviousUninstall
+!macroend
+
+!macro customUnInstallCheckCurrentUser
+  !insertmacro anideckCheckPreviousUninstall
+!macroend

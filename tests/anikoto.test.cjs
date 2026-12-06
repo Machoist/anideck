@@ -90,3 +90,31 @@ test('metadata evidence never collapses later cours or chooses between duplicate
 
 test('unknown premiere dates use the actual aired year, while explicit premiere years stay authoritative',()=>{const page=aired=>`<div class="watch-wrap"><div class="info"><h1 class="title">Generated</h1><div class="bmeta"><div class="meta"><div>Premiered: <span>?</span></div><div>Aired: <span>${aired}</span></div></div></div></div></div>`;assert.equal(api.identityMetadata(page('Dec 1, 2021')).year,2021);assert.equal(api.identityMetadata(page('?')).year,undefined);assert.equal(api.identityMetadata(page('Dec 1, 2022').replace('Premiered: <span>?','Premiered: <span>2021')).year,2021);});
 test('substantial synopsis evidence tolerates small transliteration differences but rejects another story',()=>{const {sameSynopsis}=require('../src/provider-title-match'),story='In a distant country, Jolyne Kuujou searches for a missing ally while protecting her companions from an approaching enemy. '.repeat(4);assert.equal(sameSynopsis(story,story.replaceAll('Kuujou','Cujoh')),true);assert.equal(sameSynopsis(story,'In a distant country, the heroes attend a school tournament and investigate a mysterious teacher. '.repeat(4)),false);assert.equal(sameSynopsis('Second part of Generated Adventure.','Second part of Generated Adventure.'),false);});
+
+test('The Anime season decoration requires complete identity and matching year, count and format',async()=>{
+ const display='Generated Adventure! The Anime Season 2',url=api.BASE+'/watch/generated-season-two',request={catalogOnly:true,seasonNumber:2,catalogYear:2022,episodeCount:12,mediaFormat:'ONA'};
+ const read=async address=>address.includes('/filter')?`<div class="inner"><div class="ani poster"><i class="right">ONA</i></div><a href="${url}" title="Generated Adventure! 2nd Season">Generated Adventure! 2nd Season</a></div>`:address===url?`<div class="watch-wrap" data-id="900" data-url="${url}"><div class="info"><h1 class="title">Generated Adventure! Season 2</h1><div class="bmeta"><div class="meta"><div>Type: <span>ONA</span></div><div>Premiered: <span>2022</span></div><div>Episodes: <span>12</span></div></div></div></div></div>`:JSON.stringify({status:200,result:'<a data-num="1" data-id="901" data-ids="opaque" data-sub="1"></a>'});
+ api.cache.clear();assert.deepEqual(await api.metadata(read,display,1,'sub',request),{episodes:[1]});
+ for(const patch of [{catalogYear:2021},{episodeCount:24},{mediaFormat:'TV'},{catalogYear:null}]){api.cache.clear();assert.deepEqual(await api.metadata(read,display,1,'sub',{...request,...patch}),{episodes:[]});}
+ api.cache.clear();assert.deepEqual(await api.metadata(read,display.replace('Season 2','Season 3'),1,'sub',request),{episodes:[]});
+ assert.equal(api.chooseTitle([{url,title:'Generated Adventure! Season 2',format:'ONA'}],display,2,[],'ONA',12),null);
+});
+
+
+test('an alias with a conflicting premiere year cannot supply catalog episodes or playback',async()=>{
+ api.cache.clear();
+ const calls=[],title='A New Generated Adventure',alias='Generated Adventure',url=api.BASE+'/watch/generated-adventure';
+ const read=async value=>{
+  calls.push(value);
+  if(value.includes('/filter?'))return `<a href="${url}">${alias}</a>`;
+  if(value===url)return `<div class="watch-wrap" data-id="77" data-url="${url}"><div class="info"><h1 class="title">${alias}</h1><div class="bmeta"><div class="meta"><div>Premiered: <span>1999</span></div></div></div></div></div>`;
+  if(value.endsWith('/episode/list/77'))return JSON.stringify({status:200,result:'<a data-id="101" data-num="1" data-ids="fixture" data-sub="1"></a>'});
+  throw Error('Unexpected request: '+value);
+ };
+ const request={titleAliases:[alias],catalogYear:2027,episodeCount:7,mediaFormat:'TV'};
+ assert.deepEqual(await api.metadata(read,title,1,'sub',{...request,catalogOnly:true}),{episodes:[]});
+ await assert.rejects(()=>api.metadata(read,title,1,'sub',request),/does not list/);
+ assert.equal(calls.filter(value=>value===url).length,2);
+ assert(!calls.some(value=>value.includes('/ajax/')));
+ assert.deepEqual(await api.metadata(read,title,1,'sub',{...request,catalogYear:1999,catalogOnly:true}),{episodes:[1]});
+});

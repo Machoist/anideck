@@ -9,5 +9,5 @@ test('popular navigator Random remains broad after repeated single-franchise sea
  const a=source.indexOf('async function popularUnwatchedPool('),b=source.indexOf('/* ================================ ROW ARROWS',a);context.popularUnwatchedPool=vm.runInNewContext(source.slice(a,b)+';popularUnwatchedPool',context);
  const methods=source.slice(source.indexOf('  shuffleSource() {'),source.indexOf('\n  openItem(',source.indexOf('  shuffleKey() {'))),app=vm.runInNewContext('({'+methods+'})',context);Object.assign(app,{settings:{shuffleFrom:'popular'},view:'home',params:{},renderId:1,act:async(_name,data)=>opens.push(data.id)});
  for(let i=0;i<4;i++)await Kitsu.searchWithGenres('One franchise');assert.equal(Kitsu.recentDiscovery().length,0);
- for(let i=0;i<8;i++)await app.shuffle();assert.equal(broadReads,1);assert.equal(opens.length,8);assert(opens.every(id=>['41','42','43'].includes(id)));for(let i=1;i<opens.length;i++)assert.notEqual(opens[i],opens[i-1]);
+ for(let i=0;i<8;i++)await app.shuffle();assert.equal(broadReads,1);assert.equal(opens.length,8);assert(opens.every(id=>['41','42','43'].includes(id)));for(let i=2;i<opens.length;i++)assert.equal(new Set(opens.slice(i-2,i+1)).size,3);
 });

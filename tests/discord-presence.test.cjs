@@ -3,13 +3,13 @@ const {DiscordPresenceClient,activityFor,frame,ipcPaths}=require('../src/discord
 const id='123456789012345678',sample={active:true,remoteOnly:true,title:'A public anime',episode:3,paused:false,position:30,duration:1200,session:'session-one',poster:'https://s4.anilist.co/file/poster.jpg?secret=remove',url:'https://private.invalid/secret',token:'never'};
 function fixture(){let now=100000;const tasks=[],sockets=[];class Socket extends EventEmitter{writes=[];write(buf){this.writes.push({op:buf.readUInt32LE(),body:JSON.parse(buf.subarray(8))});}destroy(){this.emit('close');}end(){this.ended=true;}}const client=new DiscordPresenceClient({paths:['fixture'],connect:()=>{const s=new Socket();sockets.push(s);return s;},now:()=>now,delay:(fn,ms)=>{const t={fn,ms,off:false};tasks.push(t);return t;},cancel:t=>{if(t)t.off=true;}});return {client,sockets,tasks,advance:n=>now+=n,ready(){const s=sockets.at(-1);s.emit('connect');s.emit('data',frame(1,{evt:'READY'}));return s;}};}
 test('presence is opt-in and missing registration never opens a Discord connection',()=>{const f=fixture();f.client.configure({},id);f.client.update(sample);assert.equal(f.sockets.length,0);f.client.configure({discordPresence:true},'');f.client.update(sample);assert.equal(f.client.status().state,'setup');assert.equal(f.sockets.length,0);});
-test('whitelisted public metadata, privacy modes and paused clocks; private libraries/TV excluded',()=>{const full=activityFor(sample,'episode',100000);assert.equal(full.type,3);assert.equal(full.state,'Playing · Episode 3');assert.equal(full.timestamps.start,70);assert.equal(full.assets.large_image,'https://s4.anilist.co/file/poster.jpg');assert(!JSON.stringify(full).includes('never'));assert(!JSON.stringify(full).includes('private.invalid'));
- const hidden=activityFor(sample,'activity');assert.equal(hidden.details,'Watching anime');assert.equal(hidden.state,'Playing');assert.equal(hidden.assets,undefined);assert.equal(activityFor(sample,'title').state,'Playing');assert.equal(activityFor({...sample,paused:true}).timestamps,undefined);
+test('whitelisted public metadata, privacy modes and paused clocks; private libraries/TV excluded',()=>{const full=activityFor(sample,'episode',100000);assert.equal(full.type,3);assert.equal(full.state,'Episode 3');assert.equal(full.timestamps.start,70);assert.equal(full.assets.large_image,'https://s4.anilist.co/file/poster.jpg');assert(!JSON.stringify(full).includes('never'));assert(!JSON.stringify(full).includes('private.invalid'));
+ const hidden=activityFor(sample,'activity');assert.equal(hidden.details,'Watching anime');assert.equal(hidden.state,'Playing');assert.equal(hidden.assets,undefined);assert.equal(activityFor(sample,'title').state,'Playing');assert.equal(activityFor({...sample,paused:true}).timestamps,undefined);assert.equal(activityFor({...sample,paused:true}).state,'Episode 3 · Paused');assert.equal(activityFor({...sample,movie:true}).state,'Movie');assert.equal(activityFor({...sample,movie:true},'title').state,'Playing');
  for(const fields of [{remoteOnly:false},{active:false},{ended:true},{casting:true}])assert.equal(activityFor({...sample,...fields}),null);
  assert.equal(activityFor({...sample,poster:'http://192.168.1.2/private.jpg'}).assets,undefined);
 });
 test('fragmented READY framing, ping response, deduplication and newest-state coalescing',()=>{const f=fixture();f.client.configure({discordPresence:true},id);f.client.update(sample);const s=f.sockets[0];s.emit('connect');assert.equal(s.writes[0].body.client_id,id);const ready=frame(1,{evt:'READY'});s.emit('data',ready.subarray(0,5));assert.equal(s.writes.length,1);s.emit('data',ready.subarray(5));assert.equal(s.writes[1].body.args.activity.details,sample.title);f.client.update(sample);assert.equal(s.writes.length,2);s.emit('data',frame(3,{ping:'ok'}));assert.equal(s.writes.at(-1).op,4);
- f.client.update({...sample,episode:4});f.client.update({...sample,episode:5});const task=f.tasks.find(t=>!t.off&&t.ms===5000);f.advance(5000);task.fn();assert.equal(s.writes.at(-1).body.args.activity.state,'Playing · Episode 5');f.client.disconnect();});
+ f.client.update({...sample,episode:4});f.client.update({...sample,episode:5});const task=f.tasks.find(t=>!t.off&&t.ms===5000);f.advance(5000);task.fn();assert.equal(s.writes.at(-1).body.args.activity.state,'Episode 5');f.client.disconnect();});
 test('opt-out, privacy reduction and sign-out clear immediately; same playback cannot republish after sign-out',()=>{const f=fixture();f.client.configure({discordPresence:true},id);f.client.update(sample);const s=f.ready();f.client.revoke();assert.equal(s.writes.at(-1).body.args.activity,null);f.client.update(sample);assert.equal(s.writes.at(-1).body.args.activity,null);f.client.update({...sample,session:'session-two'});f.client.configure({discordPresence:true,discordVisibility:'activity'},id);assert.equal(s.writes.at(-1).body.args.activity,null);f.client.configure({discordPresence:false},id);assert(s.ended);assert.equal(f.client.desired,null);});
 test('Discord absence, restart and malformed frame failures remain contained',()=>{const f=fixture();f.client.configure({discordPresence:true},id);f.client.update(sample);f.sockets[0].emit('error',Error('absent'));assert.equal(f.client.state,'unavailable');const retry=f.tasks.find(t=>!t.off&&t.ms===15000);retry.fn();const s=f.ready();assert.equal(f.client.state,'connected');s.emit('data',Buffer.from([1,0,0,0,255,255,255,255]));assert.equal(f.client.state,'unavailable');f.client.disconnect();});
 test('Windows and macOS pipe candidates follow Discord local IPC layout',()=>{assert.equal(ipcPaths('win32')[0],'\\\\?\\pipe\\discord-ipc-0');assert.equal(ipcPaths('darwin',{TMPDIR:'/test'}).at(-1),'/test/discord-ipc-9');});
@@ -31,3 +31,23 @@ test('null RPC payloads are rejected without crashing the native process',()=>{c
 test('saved enabled preference renders a ready state rather than claiming sharing is off',()=>{const helper=vm.runInNewContext(fs.readFileSync('src/discord-presence.js','utf8')+';DiscordPresence',{App:{settings:{discordPresence:true},config:{discordClientId:id}},icon:()=>''});assert.match(helper.markup(),/Ready\. Activity appears/);assert.doesNotMatch(helper.markup(),/Playback sharing is off\./);});
 
 test('smoke profiles cannot publish presence even after the real application is registered',()=>{const source=fs.readFileSync('main.js','utf8'),start=source.indexOf('function discordApplicationId()'),end=source.indexOf('\n',start),code=source.slice(start,end)+';discordApplicationId()';for(const smokeTest of [true,false])assert.equal(vm.runInNewContext(code,{smokeTest,CONFIG_FILE:'public',readJson:()=>({discordClientId:id})}),smokeTest?'':id);});
+
+test('browsing requires separate opt-in and shares no playback metadata', () => {
+ const f=fixture();
+ const browsing={browsing:true,title:'Private title',poster:sample.poster,position:30};
+ f.client.configure({discordPresence:true},id);
+ f.client.update(browsing);
+ assert.equal(f.sockets.length,0);
+ f.client.configure({discordPresence:true,discordBrowsing:true},id);
+ f.client.update(browsing);
+ const socket=f.ready();
+ assert.deepEqual(socket.writes.at(-1).body.args.activity,{type:0,details:'Using AniDeck',assets:{large_image:'https://raw.githubusercontent.com/Machoist/anideck/main/build/icon.png',large_text:'AniDeck'}});
+ f.advance(5000);
+ f.client.update(sample);
+ assert.equal(socket.writes.at(-1).body.args.activity.details,sample.title);
+ f.advance(5000);
+ f.client.update(browsing);
+ f.client.configure({discordPresence:true},id);
+ assert.equal(socket.writes.at(-1).body.args.activity,null);
+ f.client.disconnect();
+});

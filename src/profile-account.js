@@ -1,6 +1,11 @@
 /* AniDeck identity is separate from the active watchlist tracker. */
 'use strict';
 const AniAccount={
+ async releaseWatchIdentity(original,active){
+  if(typeof WatchTogether!=='undefined')await WatchTogether.revokeDevice();
+  if(!active())throw Error('Sign-in cancelled.');
+  if(Cloud.ident()!==original)throw Error('The profile changed. Open sign-in again.');
+ },
  async verifyProviderAndSignIn(provider,{active=()=>true}={}){
   const svc=provider==='anilist'?AniList:provider==='kitsu'?Kitsu:null;
   if(!svc?.loggedIn()||!svc.token||!Number.isSafeInteger(Number(svc.userId))||Number(svc.userId)<1)throw Error('Connect '+(provider==='anilist'?'AniList':'Kitsu')+' first.');
@@ -12,6 +17,7 @@ const AniAccount={
    if(!data.session||!data.me?.handle)throw Error('No AniDeck profile was found for this '+(provider==='anilist'?'AniList':'Kitsu')+' account.');
    if(!active())throw Error('Sign-in cancelled.');
    if(Cloud.ident()!==original||svc.token!==token||provider+':'+svc.userId!==id||!svc.loggedIn())throw Error('The account changed. Open sign-in again.');
+   if(id!==original){await this.releaseWatchIdentity(original,active);if(svc.token!==token||provider+':'+svc.userId!==id||!svc.loggedIn())throw Error('The account changed. Open sign-in again.');}
    Cloud.identity=id;Cloud.session=data.session;Cloud.who=id;Cloud.me=data.me;Cloud.publishedAt=0;
    await window.native.set('anideckSocialOwner',id);
    await window.native.setSecret('anideckCloud',{who:id,session:data.session});
@@ -29,6 +35,7 @@ const AniAccount={
   if(!data.session||!data.me?.handle)throw Error('No AniDeck profile was found for this key. Check the key and try again.');
   if(!active())throw Error('Sign-in cancelled.');
   if(Cloud.ident()!==original)throw Error('The profile changed. Open sign-in again.');
+  if(original!=='anideck:'+LocalTracker.userId||LocalTracker.token!==token)await this.releaseWatchIdentity(original,active);
   await LocalTracker.recover(token);await Cloud.useLocalIdentity();
   Friends.stop();Object.assign(Friends,{snapshot:null,me:null,meWho:null,rows:[],messages:[],cursor:null,social:{friends:[],incoming:[],outgoing:[]}});Cloud.session=data.session;Cloud.who=Cloud.ident();Cloud.me=data.me;Cloud.publishedAt=0;
   await window.native.setSecret('anideckCloud',{who:Cloud.who,session:data.session});

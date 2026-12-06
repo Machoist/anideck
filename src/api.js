@@ -256,12 +256,6 @@ const Jellyfin = {
     const r = await this.call(`/Shows/NextUp${qs({ userId: this.userId, Limit: 24, Fields: this.fields, EnableUserData: true })}`);
     return r.Items || [];
   },
-  // Episodes most recently added to the server (newest first).
-  async recentEpisodes(limit = 80) {
-    const q = { IncludeItemTypes: 'Episode', Recursive: true, SortBy: 'DateCreated', SortOrder: 'Descending', Limit: limit, Fields: 'DateCreated', EnableUserData: true };
-    const r = await this.callEither(`/Items${qs({ userId: this.userId, ...q })}`, `/Users/${this.userId}/Items${qs(q)}`);
-    return r.Items || [];
-  },
   async latest(libraryId) {
     const q = { ParentId: libraryId, IncludeItemTypes: 'Series,Movie', Recursive: true, SortBy: 'DateLastContentAdded,DateCreated', SortOrder: 'Descending', Limit: 20, Fields: this.fields, EnableUserData: true };
     const r = await this.callEither(`/Items${qs({ userId: this.userId, ...q })}`, `/Users/${this.userId}/Items${qs(q)}`);
@@ -400,7 +394,7 @@ const Kitsu = {
       status: a.status || '',
       year: a.startDate ? a.startDate.slice(0, 4) : '',
       rating: a.averageRating ? Math.round(parseFloat(a.averageRating)) : null,
-      startDate: a.startDate || '', endDate: a.endDate || '', ageRating: a.ageRatingGuide || a.ageRating || '', episodeLength: a.episodeLength || null,
+      startDate: a.startDate || '', endDate: a.endDate || '', ageRating: a.ageRatingGuide || a.ageRating || '', ageRatingCode: a.ageRating || '', episodeLength: a.episodeLength || null,
       nsfw: !!a.nsfw || a.ageRating === 'R18',
       url: `https://kitsu.app/anime/${a.slug || d.id}`,
     };
@@ -429,10 +423,41 @@ const Kitsu = {
     return (await this.discoveryData(r)).map((d) => this.toAnime(d));
   },
   // Search with genres attached (for the search page filters).
-  async searchWithGenres(text, limit = 20) {
-    const r = await this.call(`/edge/anime${qs({ 'filter[text]': text, 'page[limit]': limit, include: 'categories,mappings', 'fields[categories]': 'title' })}`);
+  async searchWithGenres(text, limit = 20, { sort } = {}) {
+    const r = await this.call(`/edge/anime${qs({ 'filter[text]': text, 'page[limit]': limit, include: 'categories,mappings', 'fields[categories]': 'title', sort })}`);
     const cats = Object.fromEntries((r.included || []).filter((x) => x.type === 'categories').map((x) => [x.id, x.attributes?.title]));
     return (await this.discoveryData(r)).map((d) => ({ ...this.toAnime(d), genres: (d.relationships?.categories?.data || []).map((c) => cats[c.id]).filter(Boolean) }));
+  },
+  async quickSearch(text, limit = 8) {
+    const query = String(text || '').trim(), key = norm(query);
+    if (query.length < 2) return [];
+    limit = Math.max(1, Math.min(20, Math.floor(Number(limit)) || 8));
+    const rows = await this.searchWithGenres(query, limit).catch(error => {
+      if (Number(error.status) === 429 || error.name === 'AbortError') throw error;
+      return this.search(query, limit);
+    });
+    const rank = row => {
+      if (!key) return 4;
+      const title = norm(row.title);
+      if (title === key) return 0;
+      if (title.startsWith(key)) return 1;
+      const aliases = (row.titles || []).map(norm).filter(Boolean);
+      if (aliases.includes(key)) return 2;
+      return aliases.some(title => title.startsWith(key)) ? 3 : 4;
+    };
+    // Word relevance can bury an unfinished name below exact words in other titles.
+    // Supplement only a weak displayed-prefix search; use the same eligibility gate.
+    let extra = [];
+    if (key.length >= 3 && key.length <= 64 && !rows.some(row => rank(row) < 2)) {
+      extra = await this.searchWithGenres(query, 20, { sort: 'popularityRank' }).catch(() => []);
+      extra = extra.filter(row => rank(row) < 4);
+    }
+    const seen = new Set();
+    return [...rows, ...extra].filter(row => {
+      if (seen.has(String(row.id))) return false;
+      seen.add(String(row.id)); return true;
+    }).map((row, index) => ({ row, index, rank: rank(row) }))
+      .sort((a, b) => a.rank - b.rank || a.index - b.index).slice(0, limit).map(hit => hit.row);
   },
   // Full details for a show page (adds genres).
   // Show details rarely change; remembered for 10 minutes so re-opening or refreshing a page doesn't wait on Kitsu.
@@ -462,23 +487,67 @@ const Kitsu = {
   },
   // Episode titles, thumbnails, synopses and air dates (for title pages of shows not in your library).
   // Cached for the session (also while in flight), so the page can start fetching before it's drawn.
-  epCache: new Map(),
+  epCache: new Map(), episodePageCache: new Map(),
+  combinedEpisodeEdition(anime, enrichment) {
+    // AniList combines Stone Ocean's second and final Netflix batches. Kitsu splits them.
+    if (String(anime.id) !== '46010' || anime.episodes !== 12 ||
+        String(enrichment?.id) !== '146722' || enrichment.episodes !== 26) return null;
+    return { count: 26, format: 'ONA', batches: [
+      { id: '46010', start: 0, end: 12 },
+      { id: '46598', start: 12, end: 26 },
+    ] };
+  },
+  async editionEpisodes(id, count, from, edition) {
+    if (!edition) return this.episodes(id, count, from);
+    const requests = edition.batches.flatMap(batch => {
+      const start = Math.max(from, batch.start);
+      const end = Math.min(from + count, batch.end);
+      if (start >= end) return [];
+      return [this.episodes(batch.id, end - start, start - batch.start).then(rows => ({
+        partial: rows.partial,
+        rows: rows.map(row => ({ ...row, number: Number(row.number) + batch.start }))
+          .filter(row => row.number > start && row.number <= end),
+      }))];
+    });
+    if (!requests.length) return [];
+    const settled = await Promise.allSettled(requests);
+    const available = settled.filter(result => result.status === 'fulfilled');
+    if (!available.length) throw settled[0].reason;
+    const rows = available.flatMap(result => result.value.rows);
+    if (available.length !== settled.length || available.some(result => result.value.partial)) {
+      Object.defineProperty(rows, 'partial', { value: true });
+    }
+    return rows;
+  },
   episodes(id, count = 24, from = 0) {
     const key = `${id}:${from}:${count}`;
-    if (!this.epCache.has(key)) this.epCache.set(key, this.fetchEpisodes(id, count, from).catch((e) => { this.epCache.delete(key); throw e; }));
+    if (!this.epCache.has(key)) {
+      const task=this.fetchEpisodes(id,count,from).then(value=>{if(value.partial&&this.epCache.get(key)===task)this.epCache.delete(key);return value;},error=>{if(this.epCache.get(key)===task)this.epCache.delete(key);throw error;});
+      this.epCache.set(key,task);
+    }
     return this.epCache.get(key);
+  },
+  episodePage(id,from){
+    const key=`${id}:${from}`,hit=this.episodePageCache.get(key);if(hit)return hit;
+    const task=Promise.resolve().then(()=>this.call(`/edge/anime/${id}/episodes${qs({
+      sort:'number','page[limit]':20,'page[offset]':from,
+      'fields[episodes]':'number,canonicalTitle,titles,synopsis,description,airdate,length,thumbnail'
+    })}`)).then(response=>{if(!Array.isArray(response?.data)||response.data.some(row=>!row||typeof row.attributes!=='object'||row.attributes===null||Array.isArray(row.attributes)))throw Error('Kitsu episode metadata unavailable');return response.data;}).catch(error=>{if(this.episodePageCache.get(key)===task)this.episodePageCache.delete(key);throw error;});
+    if(this.episodePageCache.size>=200)this.episodePageCache.delete(this.episodePageCache.keys().next().value);
+    this.episodePageCache.set(key,task);return task;
   },
   async fetchEpisodes(id, count, from) {
     const pages = Math.min(10, Math.ceil(Math.max(1, count) / 20));
-    const all = await Promise.all(Array.from({ length: pages }, (_, p) => this.call(`/edge/anime/${id}/episodes${qs({
-      sort: 'number', 'page[limit]': 20, 'page[offset]': from + p * 20,
-      'fields[episodes]': 'number,canonicalTitle,titles,synopsis,description,airdate,length,thumbnail',
-    })}`).then((r) => r.data || [])));
-    return all.flat().map((d) => {
+    const settled=await Promise.allSettled(Array.from({length:pages},(_,p)=>this.episodePage(id,from+p*20)));
+    const ready=settled.filter(page=>page.status==='fulfilled');if(!ready.length)throw settled[0].reason;
+    const result=ready.flatMap(page=>page.value).map((d) => {
       const a = d.attributes || {};
       return { number: a.number, title: a.titles?.en_us || a.titles?.en || a.canonicalTitle || '', synopsis: a.description || a.synopsis || '',
         airdate: a.airdate || '', length: a.length || null, thumb: a.thumbnail?.original || '' };
     }).filter((e) => e.number);
+    // An incomplete range remains retryable; successful pages are shared independently.
+    if(ready.length<pages)Object.defineProperty(result,'partial',{value:true});
+    return result;
   },
   // Current anime season, e.g. { season: 'fall', year: 2026, label: 'Fall 2026' }
   currentSeason(d = new Date()) {
@@ -1170,11 +1239,11 @@ const CatalogEligibility={cache:new Map(),pending:new Map(),timer:null,running:f
   }catch(error){for(const [key,job] of work){this.pending.delete(key);job.reject(error);}}
   this.running=false;if(this.pending.size&&!this.timer)this.timer=setTimeout(()=>this.flush(),120);
  },
- async filter(rows,included){await this.load();const mappings=new Map(included.filter(x=>x.type==='mappings').map(x=>[String(x.id),x]));const checked=await Promise.all(rows.map(async row=>{
+ async filter(rows,included){await this.load();const mappings=new Map(included.filter(x=>x.type==='mappings').map(x=>[String(x.id),x]));const checked=await Promise.allSettled(rows.map(async row=>{
    const refs=(row.relationships?.mappings?.data||[]).map(r=>mappings.get(String(r.id))).filter(Boolean);
    const exact=refs.find(r=>r.attributes?.externalSite==='anilist/anime')||refs.find(r=>r.attributes?.externalSite==='myanimelist/anime');const id=String(exact?.attributes?.externalId||'');if(!/^[1-9][0-9]*$/.test(id))return null;
    const match=await this.lookup((exact.attributes.externalSite==='anilist/anime'?'al:':'mal:')+id);return match?row:null;
-  }));return checked.filter(Boolean);}
+  }));const verified=checked.filter(x=>x.status==='fulfilled'&&x.value).map(x=>x.value),failure=checked.find(x=>x.status==='rejected');if(!verified.length&&failure)throw failure.reason;return verified;}
 };
 // Optional on-device tracking. No provider credentials or network writes are needed.
 const LocalTracker = {
@@ -1231,6 +1300,79 @@ const Tracker = {
   list(...a) { return this.svc.list(...a); },
   profileStats() { return this.svc.profileStats(); },
 };
+const AnimationCatalog = {
+  withoutAnimeDuplicates(shows, anime) {
+    const identities = new Set();
+    for (const entry of anime) {
+      const year = Number(entry.year);
+      if (!year || String(entry.subtype).toLowerCase() !== 'tv') continue;
+      for (const title of [entry.title, ...(entry.titles || [])]) {
+        const key = norm(title);
+        if (key) identities.add(year + ':' + key);
+      }
+    }
+    return shows.filter(show => !identities.has(Number(show.year) + ':' + norm(show.name)));
+  },
+  async search(query) {
+    const rows = await this.read('/search/shows' + qs({ q: query }));
+    if (!Array.isArray(rows)) throw Error('Invalid animation search response');
+    return rows.map(row => this.title(row?.show)).filter(Boolean).slice(0, 20);
+  },
+  async prefixSearch(query) {
+    const key = value => value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+    const wanted = key(query);
+    const results = await this.search(query);
+    const hits = results.filter(show => key(show.name).startsWith(wanted));
+    if (hits.length || wanted.length < 4) return [...hits, ...results.filter(show => !hits.includes(show))];
+    // Suggestions only complete names. TVmaze still supplies and verifies every displayed title.
+    const suggestions = await http('https://en.wikipedia.org/w/api.php' + qs({ action: 'opensearch', search: query, namespace: 0, limit: 8, format: 'json' }), { timeout: 3500, allowChallenge: false }).catch(() => null);
+    const names = new Map();
+    for (const title of Array.isArray(suggestions?.[1]) ? suggestions[1] : []) {
+      if (typeof title !== 'string' || !/\((?:animated |.*? )?TV series\)$/i.test(title)) continue;
+      const name = title.replace(/\s+\([^()]+\)$/, '');
+      if (key(name).startsWith(wanted) && key(name) !== wanted) names.set(key(name), name);
+    }
+    const completed = await Promise.all([...names.values()].slice(0, 2).map(async name =>
+      (await this.search(name).catch(() => [])).filter(show => key(show.name) === key(name))));
+    const byId = new Map(completed.flat().map(show => [show.id, show]));
+    for (const show of results) if (!byId.has(show.id)) byId.set(show.id, show);
+    return [...byId.values()].slice(0, 20);
+  },
+  async details(id) {
+    if (!/^[1-9][0-9]*$/.test(String(id))) throw Error('Invalid animation title');
+    const [show, rows] = await Promise.all([
+      this.read('/shows/' + id),
+      this.read('/shows/' + id + '/episodes?specials=1').catch(() => null),
+    ]);
+    const title = this.title(show);
+    if (!title || String(title.id) !== String(id)) throw Error('Invalid animation details');
+    const episodes = Array.isArray(rows) ? rows.filter(row => Number.isSafeInteger(row?.id) && typeof row.name === 'string').map(row => ({
+      id: row.id, name: row.name, season: Number.isInteger(row.season) && row.season > 0 && !String(row.type).includes('special') ? row.season : 0,
+      number: Number.isInteger(row.number) ? row.number : null,
+      image: this.link(row.image?.medium), date: String(row.airdate || ''),
+      summary: String(row.summary || '').replace(/<[^>]*>/g, ''),
+    })) : null;
+    return { ...title, episodes };
+  },
+  read(path) { return http('https://api.tvmaze.com' + path, { timeout: 7000, allowChallenge: false }); },
+  link(value) {
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' && !url.username && !url.password ? url.href : '';
+    } catch { return ''; }
+  },
+  title(show) {
+    if (show?.type !== 'Animation' || !Number.isSafeInteger(show.id) || show.id < 1 || typeof show.name !== 'string' || !show.name.trim()) return null;
+    return {
+      id: show.id, name: show.name, year: /^\d{4}/.exec(show.premiered || '')?.[0] || '',
+      poster: this.link(show.image?.medium), official: this.link(show.officialSite),
+      channel: show.webChannel?.name || show.network?.name || '',
+      synopsis: String(show.summary || '').replace(/<[^>]*>/g, ''),
+      imdb: show.externals?.imdb, tvdb: show.externals?.thetvdb,
+    };
+  },
+};
+
 const Trakt = {
   token: '', refresh: '', expiresAt: 0, userName: '', secret: '',
   async init() {
@@ -1475,6 +1617,8 @@ function seasonNumberIn(s) {
   const t = String(s || '');
   const m = t.match(/\bseason\s*(\d+)\b/i) || t.match(/\b(\d+)(?:st|nd|rd|th)\s+season\b/i);
   if (m) return Number(m[1]);
+  const written=t.match(/\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+season\b/i);
+  if(written)return ['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth'].indexOf(written[1].toLowerCase())+1;
   const r = t.match(/\s(ii|iii|iv|v|vi)$/i);
   return r ? ['ii', 'iii', 'iv', 'v', 'vi'].indexOf(r[1].toLowerCase()) + 2 : null;
 }

@@ -34,13 +34,13 @@ test('detail and floating preview both use the season-safe selection, and the he
  assert(read('index.html').indexOf('synopsis.js')<read('index.html').indexOf('app.js'));
 });
 test('poster stubs are enriched through the existing exact AniList mapping and cached',async()=>{
- let calls=0;const ctx={document:{readyState:'loading',addEventListener(){}},Kitsu:{animeFull:async()=>({synopsis:'Second season of Example.',subtype:'TV'})},AniList:{details:async id=>{calls++;assert.equal(id,'123');return {synopsis:'The party ventures into a new kingdom.'};}}};
+ let calls=0;const ctx={setTimeout,clearTimeout,document:{readyState:'loading',addEventListener(){}},Kitsu:{animeFull:async()=>({synopsis:'Second season of Example.',subtype:'TV'})},AniList:{details:async id=>{calls++;assert.equal(id,'123');return {synopsis:'The party ventures into a new kingdom.'};}}};
  const poster=vm.runInNewContext(read('synopsis.js')+'\n'+read('card-synopsis.js')+'\nCardSynopsis',ctx);
  assert.equal((await poster.metadata('123')).text,'The party ventures into a new kingdom.');await poster.metadata('123');assert.equal(calls,1);
  poster.cache.clear();ctx.AniList.details=async()=>{throw Error('offline')};assert.equal((await poster.metadata('123')).text,'Second season of Example.');
 });
 test('AniList poster placeholders also use only the externally mapped Kitsu season',async()=>{
- const ctx={document:{readyState:'loading',addEventListener(){}},AniList:{details:async()=>({id:42,malId:72,synopsis:'Second season of Example.'}),kitsuIdFor:async(id,mal)=>{assert.equal(id,42);assert.equal(mal,72);return '123';}},Kitsu:{animeFull:async id=>{assert.equal(id,'123');return {synopsis:'The party searches for their missing captain.'};}}};
+ const ctx={setTimeout,clearTimeout,document:{readyState:'loading',addEventListener(){}},AniList:{details:async()=>({id:42,malId:72,synopsis:'Second season of Example.'}),kitsuIdFor:async(id,mal)=>{assert.equal(id,42);assert.equal(mal,72);return '123';}},Kitsu:{animeFull:async id=>{assert.equal(id,'123');return {synopsis:'The party searches for their missing captain.'};}}};
  const poster=vm.runInNewContext(read('synopsis.js')+'\n'+read('card-synopsis.js')+'\nCardSynopsis',ctx);
  assert.equal((await poster.metadata('al:42')).text,'The party searches for their missing captain.');
 });
