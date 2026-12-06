@@ -59,6 +59,19 @@
     forget(u){if(this.rows.delete(u)){clearTimeout(this.timer);this.timer=setTimeout(()=>this.flush(),300);}}
     clear(){this.rows.clear();return this.flush();}
   }
-  if(typeof module!=='undefined')module.exports={ArtworkStore,ImageMeasurements,publicImage,valid,retained,MAX_ENTRIES,MAX_BYTES,TTL};
-  else{globalThis.TitleArtwork=new ArtworkStore();globalThis.ArtworkImages=new ImageMeasurements();}
+  // Public exact-title selections only, not library identifiers or bitmap bytes.
+  class SpotlightSelectionStore {
+    constructor(io=storage('spotlight-v1'),clock=()=>Date.now()){this.io=io;this.clock=clock;this.rows=new Map();this.touched=new Set();this.generation=0;this.loading=null;this.timer=null;this.queue=Promise.resolve();}
+    valid(row){const i=row?.image;return row&&/^(?:al:)?[1-9][0-9]{0,9}$/.test(String(row.id))&&i&&publicImage(i.u)&&Number.isInteger(i.w)&&Number.isInteger(i.h)&&i.w>0&&i.h>0&&i.w<=16000&&i.h<=16000&&Number.isFinite(row.at)&&row.at<=this.clock()&&this.clock()-row.at<86400000;}
+    load(){const generation=this.generation;return this.loading??=(async()=>{try{const data=await this.io.read();if(generation!==this.generation)return 0;for(const row of (Array.isArray(data)?data:[]).filter(r=>this.valid(r)).sort((a,b)=>b.at-a.at).slice(0,32)){if(this.rows.size>=32)break;const id=String(row.id);if(!this.touched.has(id)&&!this.rows.has(id))this.rows.set(id,{id,at:row.at,image:{u:row.image.u,w:row.image.w,h:row.image.h}});}this.trim();}catch{}return this.rows.size;})();}
+    trim(){this.rows=new Map([...this.rows.values()].sort((a,b)=>a.at-b.at).slice(-32).map(row=>[row.id,row]));}
+    get(id){id=String(id);const row=this.rows.get(id);if(!row)return null;if(!this.valid(row)){this.forget(id);return null;}return {...row.image};}
+    remember(id,image){id=String(id);const row={id,at:this.clock(),image};if(!this.valid(row))return;this.touched.add(id);this.rows.delete(id);this.rows.set(id,{...row,image:{u:image.u,w:image.w,h:image.h}});this.trim();this.schedule();}
+    forget(id){id=String(id);this.touched.add(id);this.rows.delete(id);this.schedule();}
+    schedule(){clearTimeout(this.timer);this.timer=setTimeout(()=>this.flush(),300);}
+    flush(){clearTimeout(this.timer);const rows=[...this.rows.values()].filter(r=>this.valid(r));this.queue=this.queue.catch(()=>{}).then(()=>this.io.write(rows)).catch(()=>false);return this.queue;}
+    clear(){this.generation++;this.rows.clear();this.touched.clear();return this.flush();}
+  }
+  if(typeof module!=='undefined')module.exports={ArtworkStore,ImageMeasurements,SpotlightSelections:SpotlightSelectionStore,publicImage,valid,retained,MAX_ENTRIES,MAX_BYTES,TTL};
+  else{globalThis.TitleArtwork=new ArtworkStore();globalThis.ArtworkImages=new ImageMeasurements();globalThis.SpotlightSelections=new SpotlightSelectionStore();}
 })();

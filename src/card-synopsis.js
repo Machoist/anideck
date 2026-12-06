@@ -1,7 +1,7 @@
 /* Read a title's story directly on its poster, without a tracker lookup or navigation. */
 'use strict';
 const CardSynopsis={
- selector:'#main .card[data-act="anime"]',cache:new Map(),pending:new Map(),activeCard:null,timer:null,keyboard:false,scrollingUntil:0,
+ selector:'#main .card[data-act="anime"]',cache:new Map(),pending:new Map(),activeCard:null,timer:null,keyboard:false,scrollingUntil:0,readDeadline:2000,fallbackDeadline:8500,
  text(value){return String(value||'').replace(/<br\s*\/?\s*>/gi,' ').replace(/<[^>]*>/g,'').replace(/&amp;/g,'&').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&nbsp;/g,' ').replace(/\(Source:[^)]*\)/g,'').replace(/\s+/g,' ').trim();},
  async metadata(id,seed={}){
   id=String(id);const saved=this.cache.get(id);
@@ -9,7 +9,8 @@ const CardSynopsis={
   if(saved&&Date.now()-saved.at<(useful?1800000:2500))return saved.value;
   if(this.pending.has(id))return this.pending.get(id);
   const task=(async()=>{
-   const read=async loader=>{try{return await loader();}catch{return null;}};
+   // A stalled catalog must not hold the poster's pending slot or block its exact-ID fallback.
+   const read=async(loader,deadline=this.readDeadline)=>{try{return await TitleSynopsis.bounded(loader(),deadline);}catch{return null;}};
    const kitsu=async kid=>(await read(()=>Kitsu.animeFull(kid)))||(await read(()=>Kitsu.anime(kid)));
    let media=id.startsWith('al:')?await read(()=>AniList.details(id)):await kitsu(id),alternate=null;
    let synopsis=TitleSynopsis.choose(seed.synopsis,media?.synopsis);
@@ -21,7 +22,7 @@ const CardSynopsis={
     synopsis=TitleSynopsis.choose(synopsis,alternate?.synopsis);
     if(TitleSynopsis.isStub(synopsis)){
      const mapped=id.startsWith('al:')?media:alternate;
-     const resolved=await read(()=>TitleSynopsis.resolve(id,synopsis,alternate?.synopsis,mapped));
+     const resolved=await read(()=>TitleSynopsis.resolve(id,synopsis,alternate?.synopsis,mapped),this.fallbackDeadline);
      synopsis=resolved?.text||synopsis;
     }
    }
@@ -37,11 +38,13 @@ const CardSynopsis={
  },
  warmVisible(){
   const main=document.getElementById('main');if(!main||typeof IntersectionObserver==='undefined'||typeof MutationObserver==='undefined')return;
-  let rid=App.renderId,remaining=6,seen=new WeakSet(),queue=[],running=0,scheduled=false;
+  let rid=App.renderId,remaining=6,seen=new WeakSet(),queue=[],running=0,scheduled=false;const roots=new Set([main]),selector='.card[data-act="anime"]';
+  const reset=()=>{if(rid===App.renderId)return;rid=App.renderId;remaining=6;seen=new WeakSet();queue=[];observer.disconnect();roots.clear();roots.add(main);};
   const pump=()=>{while(running<2&&queue.length){const item=queue.shift();if(item.rid!==App.renderId||!item.card.isConnected||AniList.canPrefetch?.()===false)continue;running++;this.metadata(item.card.dataset.id,item.card.dataset).finally(()=>{running--;pump();});}};
-  const observer=new IntersectionObserver(entries=>{for(const entry of entries){if(!entry.isIntersecting)continue;observer.unobserve(entry.target);if(remaining<=0||(entry.target.dataset.synopsis&&!TitleSynopsis.isStub(entry.target.dataset.synopsis)))continue;remaining--;queue.push({card:entry.target,rid:App.renderId});}pump();},{root:main,threshold:.1});
-  const scan=()=>{scheduled=false;if(rid!==App.renderId){rid=App.renderId;remaining=6;seen=new WeakSet();queue=[];observer.disconnect();}for(const card of main.querySelectorAll('.card[data-act="anime"]')){if(seen.has(card)||!card.querySelector('.poster'))continue;seen.add(card);if(TitleSynopsis.isStub(card.dataset.synopsis))observer.observe(card);}};
-  new MutationObserver(()=>{if(!scheduled){scheduled=true;if(typeof requestAnimationFrame==='function')requestAnimationFrame(scan);else scan();}}).observe(main,{childList:true,subtree:true});scan();
+  const observer=new IntersectionObserver(entries=>{for(const entry of entries){if(remaining<=0){observer.disconnect();break;}if(!entry.isIntersecting||!entry.target.isConnected)continue;observer.unobserve(entry.target);if(entry.target.dataset.synopsis&&!TitleSynopsis.isStub(entry.target.dataset.synopsis))continue;remaining--;queue.push({card:entry.target,rid:App.renderId});if(!remaining)observer.disconnect();}pump();},{root:main,threshold:.1});
+  const consider=card=>{if(!card||seen.has(card)||!card.querySelector('.poster'))return;seen.add(card);if(TitleSynopsis.isStub(card.dataset.synopsis))observer.observe(card);};
+  const scan=()=>{scheduled=false;reset();const batch=new Set(roots);roots.clear();if(remaining<=0)return;for(const node of batch){if(node!==main&&(node.isConnected===false||main.contains?.(node)===false))continue;let parent=node.parentElement;while(parent&&!batch.has(parent))parent=parent.parentElement;if(parent)continue;consider(node.closest?.(selector));for(const card of node.querySelectorAll(selector))consider(card);}};
+  new MutationObserver((records=[])=>{reset();if(remaining<=0)return;for(const record of records)for(const node of record.addedNodes)if(node.nodeType===1)roots.add(node);if(roots.size&&!scheduled){scheduled=true;if(typeof requestAnimationFrame==='function')requestAnimationFrame(scan);else scan();}}).observe(main,{childList:true,subtree:true});scan();
  },
  bind(){
   this.warmVisible();

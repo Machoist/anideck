@@ -33,7 +33,7 @@ function verifyRelease(root){
 
 // ---------- installer data retention ----------
 // AniDeck never deletes local data from the installer or uninstaller. build/installer.nsh is
-// included automatically by electron-builder and may only refuse explicit --delete-app-data requests.
+// included automatically by electron-builder; refusal and failed-update paths must remain fail closed.
 const RETENTION_HELPER='anideckRefuseAppDataDeletion';
 // The approved build/installer.nsh as normalized statements. Changing the guard means changing this list in review.
 const RETENTION_STATEMENTS=[
@@ -51,6 +51,17 @@ const RETENTION_STATEMENTS=[
  '!macroend',
  '!macro customInit','!insertmacro '+RETENTION_HELPER,'!macroend',
  '!macro customUnInit','!insertmacro '+RETENTION_HELPER,'!macroend',
+ '!macro customHeader','!pragma warning push','!pragma warning disable 6030',
+ 'LangString appCannotBeClosed 1033 "AniDeck could not complete this step.$\\r$\\nClose AniDeck if it is running, then click Retry.$\\r$\\nIf this continues, choose Cancel and run the installer again."',
+ '!pragma warning pop','!macroend',
+ '!macro anideckCheckPreviousUninstall',
+ '${If} ${Errors}','${OrIf} $R0 != 0',
+ 'DetailPrint "Previous AniDeck removal failed. Uninstaller exit code: $R0"',
+ 'MessageBox MB_OK|MB_ICONEXCLAMATION "AniDeck could not finish updating.$\\r$\\nThe previous installation could not be removed.$\\r$\\nClose AniDeck if it is running, then run this installer again.$\\r$\\nError code: $R0" /SD IDOK',
+ 'SetErrorLevel 2','Quit','${EndIf}','!macroend',
+ '!macro customUnInstallCheck','!insertmacro anideckCheckPreviousUninstall','!macroend',
+ '!macro customUnInstallCheckCurrentUser','!insertmacro anideckCheckPreviousUninstall','!macroend',
+
 ];
 function nsisStatements(text){
  const out=[];let block=false;

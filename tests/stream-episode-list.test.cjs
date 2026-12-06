@@ -1,6 +1,58 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const app=fs.readFileSync(path.join(__dirname,'../src/app.js'),'utf8'),resolver=fs.readFileSync(path.join(__dirname,'../src/streamResolver.js'),'utf8');
 function catalog(read){return vm.runInNewContext(app.slice(app.indexOf('const RemoteEpisodes ='),app.indexOf('let lastServerError'))+';RemoteEpisodes',{window:{native:{streamEpisodes:read}},Map,Set,Date,Number,JSON,setTimeout,clearTimeout});}
+
+function titleAvailability(al,state){
+ const start=app.indexOf('    const total = edition?.count || a.episodes || al?.episodes || null;'),end=app.indexOf('    const watchedEps',start);
+ return vm.runInNewContext(app.slice(start,end)+';({available,availability,episodeRequest})',{
+  a:{id:'fixture',title:'Generated season',episodes:26,status:'releasing'},al,
+  App:{showCtx:{match:{titleAliases:[],mediaFormat:'TV'}}},RemoteEpisodes:{peek:()=>state},
+  edition:null,remServer:'anikoto',audioMode:'sub',seasonNumberIn:()=>2,
+ });
+}
+
+test('source-listed episodes remain available ahead of the broadcast schedule',()=>{
+ const result=titleAvailability({episodes:26,next:{episode:6,at:Date.now()+86400000}}, {status:'ready',episodes:[1,2,3,4,5,9]});
+ assert.deepEqual(Array.from(result.available),[1,2,3,4,5,9]);
+});
+
+test('upcoming catalog metadata does not suppress an exact source listing',()=>{
+ const result=titleAvailability({status:'not yet released',next:{episode:1,at:Date.now()+86400000}}, {status:'ready',episodes:[1,3]});
+ assert.deepEqual(Array.from(result.available),[1,3]);assert.equal(result.episodeRequest.audio,'sub');
+});
+
+test('provider matching uses the selected catalog entry count when enrichment disagrees',()=>{
+ const result=titleAvailability({episodes:99}, {status:'ready',episodes:[1,26]});
+ assert.equal(result.episodeRequest.episodeCount,26);
+ assert.deepEqual(Array.from(result.available),[1,26]);
+});
+test('the verified combined edition fills finale artwork at offsets 13–26',async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../src/api.js'),'utf8');
+ const begin=source.indexOf('  combinedEpisodeEdition('),end=source.indexOf('  episodes(id, count',begin);
+ const kitsu=vm.runInNewContext('({'+source.slice(begin,end)+'})');
+ const calls=[];
+ kitsu.episodes=async (id,count,from)=>{
+  calls.push([id,count,from]);
+  return Array.from({length:count},(_,i)=>({number:from+i+1,thumb:id+'-'+(from+i+1)}));
+ };
+ const title={id:'46010',episodes:12};
+ assert.equal(kitsu.combinedEpisodeEdition(title,{id:146722,episodes:12}),null);
+ assert.equal(kitsu.combinedEpisodeEdition({...title,id:'999'},{id:146722,episodes:26}),null);
+ const edition=kitsu.combinedEpisodeEdition(title,{id:146722,episodes:26});
+ const rows=await kitsu.editionEpisodes(title.id,26,0,edition);
+ assert.deepEqual(calls,[['46010',12,0],['46598',14,0]]);
+ assert.equal(rows[11].thumb,'46010-12');
+ assert.equal(rows[12].number,13);
+ assert.equal(rows[12].thumb,'46598-1');
+ assert.equal(rows[25].number,26);
+ assert.equal(rows[25].thumb,'46598-14');
+});
+test('a broadcast schedule cannot fabricate source episodes or hide lookup failure',()=>{
+ for(const state of [null,{status:'ready',episodes:[]},{status:'error',episodes:[],reason:'timeout'}]){
+  const result=titleAvailability({episodes:26,next:{episode:10}},state);
+  assert.deepEqual(Array.from(result.available),[]);assert.equal(result.availability,state);
+ }
+});
 test('episode availability deduplicates checks, retains gaps and separates provider/audio/season',async()=>{
  let calls=0;const c=catalog(async p=>{calls++;return {provider:p.provider,episodes:[1,3,3,0,-1,'bad',3001]};}),p={provider:'anikoto',title:'Fixture',seasonNumber:1,audio:'sub'};
  const [a,b]=await Promise.all([c.load(p),c.load(p)]);assert.equal(calls,1);assert.equal(a,b);assert.deepEqual(Array.from(a.episodes),[1,3]);await c.load(p);assert.equal(calls,1);
@@ -38,7 +90,7 @@ test('unlisted playback is refused and the player drawer contains only listed ep
  const begin=app.indexOf(' async playRemoteEpisode('),end=app.indexOf('  async requestAnime(',begin);let listing={status:'ready',episodes:[]},opened,notice;
  const ctx={RemoteEpisodes:{load:async()=>listing},remotePlaybackProvider:()=> 'anikoto',seasonNumberIn:()=>1,shortServerName:()=> 'Anikoto',document:{getElementById:()=>null},Player:{open:value=>opened=value},toast:value=>notice=value,lastServerError:null};const play=vm.runInNewContext('({'+app.slice(begin,end)+'}).playRemoteEpisode',ctx),instance={settings:{}};
  await play.call(instance,{title:'Missing',episodeNum:1,kitsuId:'5',total:12});assert.equal(opened,undefined);assert.match(notice,/wasn’t found/);
- listing={status:'ready',episodes:[1,3]};await play.call(instance,{title:'Fixture',episodeNum:1,kitsuId:'5',total:12});assert.deepEqual(Array.from(opened.episodes,e=>e.IndexNumber),[1,3]);
+ listing={status:'ready',episodes:[1,3,13]};await play.call(instance,{title:'Fixture',episodeNum:1,kitsuId:'5',total:12});assert.deepEqual(Array.from(opened.episodes,e=>e.IndexNumber),[1,3,13]);
 });
 
 

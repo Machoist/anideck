@@ -7,7 +7,7 @@ function text(value){return typeof value==='string'?value.replace(/[\x00-\x1f\x7
 function activityFor(payload,mode='episode',now=Date.now()){
  if(payload?.remoteOnly!==true||payload?.active!==true||payload?.ended===true||payload?.casting===true)return null;
  const state=payload.paused?'Paused':'Playing',activity={type:3,details:mode==='activity'?'Watching anime':text(payload.title)||'Watching anime',state};
- if(mode==='episode'&&Number.isInteger(payload.episode)&&payload.episode>0&&payload.episode<10000)activity.state=state+' · Episode '+payload.episode;
+ if(mode==='episode'){const label=payload.movie===true?'Movie':Number.isInteger(payload.episode)&&payload.episode>0&&payload.episode<10000?'Episode '+payload.episode:'';if(label)activity.state=payload.paused?label+' · Paused':label;}
  const time=Number(payload.position),duration=Number(payload.duration);
  if(!payload.paused&&Number.isFinite(time)&&time>=0&&Number.isFinite(duration)&&duration>time&&duration<86400)activity.timestamps={start:Math.floor(now/1000-time),end:Math.floor(now/1000+duration-time)};
  if(mode!=='activity'&&typeof payload.poster==='string')try{const u=new URL(payload.poster);if(u.protocol==='https:'&&['s4.anilist.co','media.kitsu.app','media.kitsu.io'].includes(u.hostname)&&!u.username&&!u.password){u.search='';u.hash='';activity.assets={large_image:u.href.slice(0,256),large_text:activity.details};}}catch{}
@@ -18,14 +18,14 @@ class DiscordPresenceClient{
  status(){return {configured:/^[0-9]{17,20}$/.test(this.clientId),enabled:this.enabled,state:this.state};}
  configure(settings={},clientId=''){
   const enabled=settings.discordPresence===true,id=/^[0-9]{17,20}$/.test(String(clientId))?String(clientId):'',mode=['episode','title','activity'].includes(settings.discordVisibility)?settings.discordVisibility:'episode';
-  if(mode!==this.mode)this.clear();
+  const browsing=settings.discordBrowsing===true; if(mode!==this.mode||(this.browsing&&!browsing&&this.desired?.type===0))this.clear(); this.browsing=browsing;
   if(id!==this.clientId||!enabled){this.disconnect();this.last=null;this.desired=null;this.session=null;}this.enabled=enabled;this.clientId=id;this.mode=mode;
   if(!enabled)this.state='off';else if(!id)this.state='setup';else if(!this.socket)this.state='idle';return this.status();
  }
  update(payload){
   if(!this.enabled||!this.clientId)return this.status();
   if(this.blockedSession&&payload?.session===this.blockedSession)return this.status();
-  const activity=activityFor(payload,this.mode,this.now());if(!activity){this.clear();return this.status();}
+  const activity=payload?.browsing===true?(this.browsing?{type:0,details:'Using AniDeck',assets:{large_image:'https://raw.githubusercontent.com/Machoist/anideck/main/build/icon.png',large_text:'AniDeck'}}:null):activityFor(payload,this.mode,this.now());if(!activity){this.clear();return this.status();}
   this.session=text(payload.session);this.desired=activity;this.ensure();return this.status();
  }
  revoke(){this.blockedSession=this.session;this.clear();}

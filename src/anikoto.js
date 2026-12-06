@@ -2,8 +2,13 @@
 const {load}=require('cheerio');
 const matching=require('./provider-title-match'),{norm,titleKey,formatKey}=matching;
 const CatalogParts=require('./catalog-parts.cjs');
-const BASE='https://anikototv.to',cache=new Map();
-function siteUrl(value){const u=new URL(value,BASE);if(u.origin!==BASE||u.username||u.password||!u.pathname.startsWith('/watch/'))throw Error('Unexpected Anikoto title address');return u.href;}
+const CatalogSegment=require('./catalog-segment.cjs');
+const CatalogIdentity=require('./catalog-identity.cjs');
+const BASE='https://anikototv.bz',cache=new Map();
+// The former .to host redirects to .bz. Normalize only these verified origins;
+// accepting arbitrary redirected hosts would hide mismatches and unsafe links.
+const TITLE_ORIGINS=new Set([BASE,'https://anikototv.to']);
+function siteUrl(value){const u=new URL(value,BASE);if(!TITLE_ORIGINS.has(u.origin)||u.username||u.password||!u.pathname.startsWith('/watch/'))throw Error('Unexpected Anikoto title address');u.host=new URL(BASE).host;return u.href;}
 function titleIdentity(value){const u=new URL(siteUrl(value));return u.origin+u.pathname.replace(/\/ep-[^/]+\/?$/,'').replace(/\/$/,'');}
 function titles(html){const $=load(html),rows=new Map();$('a[href*="/watch/"]').each((_,a)=>{const el=$(a);try{const url=siteUrl(el.attr('href')),key=titleIdentity(url),old=rows.get(key),named=el.attr('title');rows.set(key,{url,title:named||(el.attr('data-jp')?el.text().trim():old?.title||el.text().trim()),jp:el.attr('data-jp')||old?.jp,alt:el.find('img').attr('alt')||old?.alt,format:formatKey(el.closest('.inner').find('.ani.poster .right').first().text())||old?.format||''});}catch{}});return [...rows.values()];}
 function chooseTitle(items,title,season,aliases=[],mediaFormat,episodeCount){return matching.chooseTitle(items,title,season,aliases,mediaFormat,episodeCount,{identity:x=>titleIdentity(x.url),label:'Anikoto'});}
@@ -32,12 +37,56 @@ async function splitListing(read,request,found){
 async function listing(read,title,season,aliases,mediaFormat,episodeCount,request={}){
  const key=JSON.stringify([title,season,aliases,formatKey(mediaFormat),episodeCount||null,request.catalogYear||null,String(request.catalogSynopsis||'').slice(0,220),request.catalogKitsuId||null,request.catalogAniListId||null]),hit=cache.get(key);if(hit&&Date.now()-hit.at<120000)return hit.value;
  const remember=value=>{if(cache.size>=100)cache.delete(cache.keys().next().value);cache.set(key,{at:Date.now(),value});return value;};
- const found=new Map();let match=null,matchedPage;
- for(const query of [...new Map([title,...aliases].map(v=>[titleKey(v),v])).values()].slice(0,4)){const rows=titles(await read(BASE+'/filter?keyword='+encodeURIComponent(query)));for(const row of rows)found.set(titleIdentity(row.url),row);match=chooseTitle([...found.values()],title,season,aliases,mediaFormat,episodeCount);if(match)break;}
+ const found=new Map(),rejected=new Set(),catalogYear=Number(request.catalogYear);
+ let match=null,matchedPage;
+ for(const query of [...new Map([title,...aliases].map(v=>[titleKey(v),v])).values()].slice(0,4)){
+  const rows=titles(await read(BASE+'/filter?keyword='+encodeURIComponent(query)));
+  for(const row of rows){const id=titleIdentity(row.url);if(!rejected.has(id))found.set(id,row);}
+  try{match=chooseTitle([...found.values()],title,season,aliases,mediaFormat,episodeCount);}
+  catch(error){
+   // Exact-name duplicates may include abandoned placeholders. Verify every bounded
+   // candidate before choosing; never use search order or assume a failed read is a mismatch.
+   const candidates=error.candidates,year=Number(request.catalogYear);
+   if(error.code!=='AMBIGUOUS_TITLE'||!Array.isArray(candidates)||candidates.length>4||!Number.isInteger(year)||year<1900||year>2200||!Number.isInteger(episodeCount)||episodeCount<1||episodeCount>3000||!formatKey(mediaFormat))throw error;
+   const checked=await Promise.all(candidates.map(async candidate=>{
+    const page=await read(candidate.url);pageId(page,candidate.url);
+    return matching.verifiedIdentity(identityMetadata(page),{...request,titleAliases:[title,...aliases],mediaFormat,episodeCount})?{candidate,page}:null;
+   })),verified=checked.filter(Boolean);
+   if(verified.length!==1)throw error;
+   match=chooseTitle([verified[0].candidate],title,season,aliases,mediaFormat,episodeCount);matchedPage=verified[0].page;
+  }
+  if(match&&!matchedPage&&catalogYear&&!chooseTitle([match],title,season,[],mediaFormat,episodeCount)){
+   // An alias can belong to an unrelated adaptation. Check the provider's own premiere metadata.
+   const page=await read(match.url);pageId(page,match.url);
+   const {year}=identityMetadata(page);
+   if(year&&year!==catalogYear){
+    const id=titleIdentity(match.url);rejected.add(id);found.delete(id);match=null;
+    continue;
+   }
+   matchedPage=page;
+  }
+  if(match)break;
+ }
+ if(!match&&CatalogSegment.part(title)){
+  const roots=[title,...aliases].map(CatalogSegment.part).filter(Boolean).map(x=>x.base);
+  if([...found.values()].some(row=>[row.title,row.jp,row.alt].some(name=>name&&roots.includes(titleKey(name))))){
+   const segment=await CatalogSegment.load(read,{...request,title,mediaFormat,episodeCount});
+   if(segment){
+    const candidate=chooseTitle([...found.values()],segment.baseTitles[0],1,segment.baseTitles.slice(1),segment.format,segment.total);
+    if(candidate){const page=await read(candidate.url),id=pageId(page,candidate.url),meta=identityMetadata(page);
+     if(meta.year===segment.year&&meta.episodes===segment.total&&meta.format===segment.format){const html=await result(read,BASE+'/ajax/episode/list/'+id);if(typeof html!=='string')throw Error('Anikoto combined episode list unavailable');
+      const listed=episodes(html);if(listed.some(e=>e.number>segment.total))throw Error('Anikoto combined episode boundaries are inconsistent');
+      return remember({episodes:listed.filter(e=>e.number>segment.offset&&e.number<=segment.total).map(e=>({...e,providerNumber:e.number,number:e.number-segment.offset})),seasonal:true});
+     }
+    }
+   }
+  }
+ }
  if(!match){const combined=await splitListing(read,{...request,title,mediaFormat,episodeCount},found);if(combined)return remember(combined);}
- if(!match&&Number(request.catalogYear)&&(aliases.length||String(request.catalogSynopsis||'').length>=160)){
+ if(!match&&Number(request.catalogYear)){
   const candidates=matching.identityCandidates([...found.values()],title,aliases,mediaFormat);if(candidates.length>4)throw Error('Anikoto returned ambiguous identity candidates');const verified=[];
-  for(const candidate of candidates){const page=await read(candidate.url);pageId(page,candidate.url);if(matching.verifiedIdentity(identityMetadata(page),{...request,titleAliases:aliases,mediaFormat,episodeCount}))verified.push({match:{...candidate,seasonal:true,verifiedIdentity:true},page});}
+  let proof;const identity={...request,title,titleAliases:aliases,mediaFormat,episodeCount};
+  for(const candidate of candidates){const page=await read(candidate.url);pageId(page,candidate.url);const meta=identityMetadata(page);let valid=matching.verifiedIdentity(meta,identity);if(!valid&&request.catalogKitsuId){if(proof===undefined)proof=await CatalogIdentity.load(read,identity);valid=matching.verifiedIdentity(meta,identity,proof);}if(valid)verified.push({match:{...candidate,seasonal:true,verifiedIdentity:true},page});}
   if(verified.length>1)throw Error('Anikoto returned ambiguous verified identities');if(verified.length){match=verified[0].match;matchedPage=verified[0].page;}
  }
  if(!match)return {episodes:[],seasonal:true};

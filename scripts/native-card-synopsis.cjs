@@ -21,6 +21,12 @@ await js('fail=false;card.querySelector(".card-story-retry").click();void 0;');a
 if(!await js('card.textContent.includes("young explorer")&&!card.querySelector(".card-story-retry")&&CardSynopsis.activeCard===card'))throw Error('Retry did not recover while still hovered');
 const recoveredCalls=await js('calls');await js('CardSynopsis.show(card)');if(await js('calls')!==recoveredCalls)throw Error('Successful synopsis cache lost');
 await wait(250);fs.writeFileSync(path.join(out,'recovered.png'),(await win.webContents.capturePage()).toPNG());
+await js('CardSynopsis.cache.clear();AniList.details=()=>new Promise(()=>{});AniList.kitsuIdFor=async id=>{if(id!==42)throw Error("Wrong mapped title");return "123";};Kitsu.animeFull=async id=>{if(id!=="123")throw Error("Wrong alternate title");return {synopsis:"The exact mapped season recovers even while the primary catalog is stalled.",subtype:"TV"};};CardSynopsis.show(card)');
+if(!await js('card.textContent.includes("exact mapped season")&&CardSynopsis.pending.size===0&&!card.querySelector(".card-story-retry")'))throw Error('Stalled primary blocked exact mapped fallback');
+await wait(100);fs.writeFileSync(path.join(out,'deadline-recovered.png'),(await win.webContents.capturePage()).toPNG());
+await js('CardSynopsis.cache.clear();AniList.kitsuIdFor=()=>new Promise(()=>{});CardSynopsis.show(card)');
+if(!await js('!!card.querySelector(".card-story-retry")&&!card.textContent.includes("Loading story")&&CardSynopsis.pending.size===0'))throw Error('Stalled catalog and mapping held the hover indefinitely');
+await wait(100);fs.writeFileSync(path.join(out,'deadline-retry.png'),(await win.webContents.capturePage()).toPNG());
 await js('CardSynopsis.cache.clear();AniList.details=()=>new Promise(resolve=>globalThis.release=resolve);globalThis.pending=CardSynopsis.show(card);CardSynopsis.activeCard=null;CardSynopsis.collapse(card);release({synopsis:"A late plot that must not reopen the hover."});pending');
 if(await js('card.classList.contains("story-active")||card.textContent.includes("late plot")'))throw Error('Late result reopened hover');
 console.log('Native synopsis retry check passed');win.destroy();app.exit(0);

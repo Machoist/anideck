@@ -24,3 +24,48 @@ test('returning from TV initializes a previously unused local source before resu
 
 
 test('PC media relay receives captured headers and keeps the original URL for TV handoff',async()=>{let request;const {p}=player({window:{native:{relayStream:async data=>{request=data;return 'http://127.0.0.1:1234/media/token';}}}});p.loadSeq=1;p.server='anikoto';p.castHeaders={Referer:'https://player.test/'};p.castSource={url:'https://video.test/master.m3u8',isHLS:true};const local=await p.localRemoteSource({streamUrl:p.castSource.url});assert.equal(request.headers.Referer,'https://player.test/');assert.equal(local,p.pcRelayUrl);assert.equal(p.castSource.url,'https://video.test/master.m3u8');});
+
+function serverSwitchFixture(){
+ const {p}=player();
+ const resolution=deferred(),startup=deferred(),loadStarted=deferred();
+ const episode={Id:'one'};
+ const loads=[];
+ let pauses=0;
+ Object.assign(p,{
+  ctx:{episode},el:{hidden:false},server:'anikoto',loadSeq:1,
+  video:{currentTime:42,paused:true,pause(){pauses++;}},
+  buildServerMenu(){},osd(){},serverName:id=>id,resolveRemote:()=>resolution.promise,
+  load(ep,options){this.loadSeq++;loads.push({ep,options});loadStarted.resolve();return startup.promise;},
+ });
+ return {p,resolution,startup,loadStarted,episode,loads,pauses:()=>pauses};
+}
+
+test('a pending server switch cannot replace a reload of the same episode',async()=>{
+ const {p,resolution,startup,episode,loads}=serverSwitchFixture();
+ const switching=p.switchServer('hianime');
+ const reload=p.load(episode,{});
+ resolution.resolve({streamUrl:'https://media.test/new.m3u8'});
+ startup.resolve();
+ await Promise.all([switching,reload]);
+ assert.equal(p.server,'anikoto');
+ assert.equal(p.pendingServer,null);
+ assert.equal(loads.length,1);
+});
+
+test('a completed server switch restores pause and position on its own load only',async()=>{
+ for(const superseded of [false,true]){
+  const {p,resolution,startup,loadStarted,episode,loads,pauses}=serverSwitchFixture();
+  const switching=p.switchServer('hianime');
+  const stream={streamUrl:'https://media.test/new.m3u8'};
+  resolution.resolve(stream);
+  await loadStarted.promise;
+  assert.equal(p.server,'hianime');
+  assert.equal(loads[0].ep,episode);
+  assert.equal(loads[0].options.at,42);
+  assert.equal(loads[0].options.stream,stream);
+  if(superseded)p.load({Id:'two'},{});
+  startup.resolve();
+  await switching;
+  assert.equal(pauses(),superseded?0:1);
+ }
+});

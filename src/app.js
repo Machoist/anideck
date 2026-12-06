@@ -24,7 +24,7 @@ async function paintRemoteEpisodes(rid=App.renderId,snapshot=App.remoteEpisodeSn
  let retained=false;
  if(typeof TitlePanels!=='undefined'){
   const root=document.querySelector('#main'),panel=root?.querySelector('.detail-main'),nav=panel?.querySelector('.title-sections');
-  retained=!!nav&&TitlePanels.commit({root,panel,nav},html);
+  retained=!!nav&&TitlePanels.commit({root,panel,nav},html,{animate:false});
  }
  for(const selector of retained?['.hero-actions']:['.detail-main','.hero-actions']){const current=document.querySelector(selector),next=fragment.content.querySelector(selector);if(current&&next)current.replaceWith(next);}
  Promise.resolve(Views.animeAfter({id:snapshot.id},rid,{retainedTitle:true})).catch(error=>console.warn('Episode details:',error.message));
@@ -97,14 +97,14 @@ const DEFAULT_SETTINGS = {
   traktTrack: true, traktAnime: false,
   accent: 'lavender', uiScale: 1, posterSize: 'medium', titleLang: 'en', reduceMotion: false,
   keys: {}, tvMode: false, startFullscreen: false, gamepad: true,
-  shuffleFrom: 'planning', // the topbar's random-pick button: 'planning' | 'popular' | 'library' (see SHUFFLE_FROM)
+  shuffleFrom: 'planning', // the navigator Random source (see SHUFFLE_FROM)
   homeSections: null,     // [{ id, on }] order + visibility of home rows; null = HOME_SECTIONS defaults
   hideNsfw: true,
   alArt: true,            // library anime use AniList covers (Settings → Appearance)
   subSize: 'md', subStyle: 'outline', // Settings → Subtitles
   hoverPreview: false,    // Settings → Home screen: pause on a poster for a preview card
   homeStyle: 'bleed',     // Settings → Home screen: Spotlight and Trending 'bleed' (edge to edge) | 'card' (framed)
-  spotlightMs: 4800,      // Settings → Home screen: time per Spotlight slide
+  spotlightMs: 8000,      // Settings → Home screen: time per Spotlight slide
   trendingCount: 9,       // Settings → Home screen: shows in the Trending chart (#1 plus the rest)
   bannerSource: {},       // 'al:<id>' -> 'anilist' for shows whose Kitsu banner you switched off (the pill on a banner)
   confirmToasts: false,   // Settings → Appearance: show "Saved"-style confirmations (errors always show)
@@ -235,7 +235,7 @@ const App = {
     HoverPreview.bind();
     if (this.settings.gamepad !== false) TV.startGamepad();
     if (this.settings.startFullscreen || this.settings.tvMode) window.native.setFullscreen?.(true);
-    const [, , , signedIn] = await Promise.all([Kitsu.init(), Trakt.init(), AniList.init(), Jellyfin.init(), typeof TitleArtwork!=='undefined'?TitleArtwork.load(titleLogoCache):Promise.resolve(),typeof ArtworkImages!=='undefined'?ArtworkImages.load():Promise.resolve()]);
+    const [, , , signedIn] = await Promise.all([Kitsu.init(), Trakt.init(), AniList.init(), Jellyfin.init(), typeof TitleArtwork!=='undefined'?TitleArtwork.load(titleLogoCache):Promise.resolve(),typeof ArtworkImages!=='undefined'?ArtworkImages.load():Promise.resolve(),typeof SpotlightSelections!=='undefined'?SpotlightSelections.load():Promise.resolve()]);
     if(typeof Matcher!=='undefined'&&Matcher.initScope)await Matcher.initScope().catch(()=>{});
     preconnectImageHosts();
     await LocalTracker.init();
@@ -252,6 +252,7 @@ const App = {
 
   /* ---------------- login ---------------- */
   async showLogin() {
+    if(typeof DiscordPresence!=='undefined')DiscordPresence.stop();
     $('#shell').hidden = true;
     $('#login').hidden = false;this.needsProfileIntro=true;
     $('#login-anilist').onclick = () => this.anilistLogin();
@@ -267,7 +268,7 @@ const App = {
   },
 
   jellyfinLogin() {
-    this.modal(`<h2>Connect a Jellyfin library</h2><p class="muted">Optional. Add your own Jellyfin media server. AniList, Kitsu, and streaming work without it.</p><form id="jellyfin-connect" class="jellyfin-connect"><label>Jellyfin server address<input id="j-server" value="${esc(Jellyfin.remoteServer || this.config.jellyfinUrl || '')}" placeholder="https://jellyfin.example.com" required></label><label>Jellyfin username<input id="j-user" autocomplete="username" required></label><label>Jellyfin password<input id="j-pass" type="password" autocomplete="current-password"></label><p id="j-error" class="error" hidden></p><div class="row gap"><button class="btn primary" id="j-connect">Connect library</button><button type="button" class="btn ghost" id="j-cancel">Cancel</button></div></form>`);
+    this.modal(`<h2>Connect a Jellyfin library</h2><p class="muted">Optional. Add your own Jellyfin media server. AniList, Kitsu, and streaming work without it.</p><form id="jellyfin-connect" class="jellyfin-connect"><label>Jellyfin server address<input id="j-server" value="${esc(Jellyfin.remoteServer || '')}" placeholder="https://jellyfin.example.com" required></label><label>Jellyfin username<input id="j-user" autocomplete="username" required></label><label>Jellyfin password<input id="j-pass" type="password" autocomplete="current-password"></label><p id="j-error" class="error" hidden></p><div class="row gap"><button class="btn primary" id="j-connect">Connect library</button><button type="button" class="btn ghost" id="j-cancel">Cancel</button></div></form>`);
     $('#j-cancel').onclick = () => this.closeModal();
     $('#jellyfin-connect').onsubmit = async event => {
       event.preventDefault(); const button = $('#j-connect'), error = $('#j-error');
@@ -297,7 +298,7 @@ const App = {
     $('#shell').hidden = false;
     this.updateWho();
     if(!Jellyfin.connected())await this.refreshLibrary();else this.buildNav();
-    await this.nav('home');
+    await this.nav('home'); if(typeof DiscordPresence!=='undefined')DiscordPresence.browse();
     // Wait for the home page to draw (max ~6s) so the app opens fully formed.
     for (let i = 0; i < 60 && !$('#main .home-rows, #main .empty, #main .page'); i++) await new Promise((r) => setTimeout(r, 100));
     hideSplash();
@@ -308,13 +309,23 @@ const App = {
 
   // Kitsu has no score for newer shows; fill those badges in from MyAnimeList as cards appear.
   watchRatings() {
-    const fill = () => document.querySelectorAll('[data-rate]:not([data-rated])').forEach((el) => {
-      el.dataset.rated = '1';
-      Ratings.get(el.dataset.rate).then((v) => { if (v) { el.textContent = `★ ${v}%`; el.hidden = false; } });
-    });
-    let t = null;
-    new MutationObserver(() => { clearTimeout(t); t = setTimeout(fill, 150); }).observe(document.body, { childList: true, subtree: true });
-    fill();
+    this.ratingWatch?.disconnect();
+    const selector='[data-rate]:not([data-rated])',pending=new Set(),targets=new Map(),owners=new WeakMap(),inflight=new Map();let frame=null,stopped=false;
+    const raf=typeof requestAnimationFrame==='function'?requestAnimationFrame:fn=>setTimeout(fn,16),cancel=typeof cancelAnimationFrame==='function'?cancelAnimationFrame:clearTimeout;
+    const schedule=()=>{if(!stopped&&frame===null)frame=raf(fill);};
+    const enqueue=el=>{if(el.isConnected&&!el.dataset.rated){pending.add(el);schedule();}};
+    const forget=el=>{const owner=owners.get(el);if(!owner)return;owners.delete(el);const badges=targets.get(owner);badges?.delete(el);if(!badges?.size){targets.delete(owner);visible?.unobserve(owner);}};
+    const fill=()=>{frame=null;if(stopped)return;for(const el of [...pending].slice(0,32)){
+      pending.delete(el);if(!el.isConnected||el.dataset.rated)continue;const id=el.dataset.rate;el.dataset.rated='1';inflight.set(el,id);
+      Promise.resolve().then(()=>Ratings.get(id)).then(value=>{if(!stopped&&el.isConnected&&el.dataset.rate===id&&value){el.textContent=`★ ${value}%`;el.hidden=false;}}).catch(()=>{}).finally(()=>inflight.delete(el));
+    }if(pending.size)schedule();};
+    // Observe the containing card: the unrated badge itself is hidden and has no intersection box.
+    const visible=typeof IntersectionObserver==='undefined'?null:new IntersectionObserver(entries=>{for(const entry of entries){if(!entry.isIntersecting)continue;for(const el of [...(targets.get(entry.target)||[])]){forget(el);enqueue(el);}}},{rootMargin:'240px 0px'});
+    const discover=el=>{if(!el.isConnected||el.dataset.rated||owners.has(el)||pending.has(el))return;if(!visible){enqueue(el);return;}const owner=el.closest('.card')||el.parentElement||el;let badges=targets.get(owner);if(!badges){badges=new Set();targets.set(owner,badges);visible.observe(owner);}badges.add(el);owners.set(el,owner);};
+    const visit=(root,selector,callback)=>{if(root.matches?.(selector))callback(root);for(const el of root.querySelectorAll(selector))callback(el);};
+    const observer=new MutationObserver(records=>{for(const record of records){for(const node of record.removedNodes)if(node.nodeType===1&&!node.isConnected)visit(node,'[data-rate]',el=>{forget(el);pending.delete(el);});for(const node of record.addedNodes)if(node.nodeType===1)visit(node,selector,discover);}});
+    observer.observe(document.body,{childList:true,subtree:true});visit(document.body,selector,discover);
+    return this.ratingWatch={disconnect(){stopped=true;observer.disconnect();visible?.disconnect();if(frame!==null)cancel(frame);pending.clear();targets.clear();for(const [el,id] of inflight)if(el.dataset.rate===id)delete el.dataset.rated;inflight.clear();}};
   },
 
   // Keeps what's on screen fresh: re-loads the page quietly (same scroll spot) when you come back
@@ -385,7 +396,7 @@ const App = {
     // Search bar: typing shows a dropdown of suggestions; Enter opens the full results page.
     let sugTimer = null, sugSeq = 0, sugItems = [], sugIdx = -1;
     const box = $('#tb-suggest'), input = $('#tb-q');
-    const closeSug = () => { box.hidden = true; sugIdx = -1; };
+    const closeSug = () => { clearTimeout(sugTimer); ++sugSeq; box.hidden = true; sugIdx = -1; };
     const openFull = () => {
       const q = input.value.trim();
       if (q.length < 2) return;
@@ -405,7 +416,7 @@ const App = {
     };
     // Search dropdown: "Search for …" first, the best match as a big card, then the rest grouped (your library, anime,
     // TV & movies) with the matching part of each title highlighted; placeholder rows while results load.
-    const renderSug = (q, items, loading) => {
+    const renderSug = (q, items, loading, failure = null) => {
       sugItems = items;
       const kindLabel = (x) => (x.kind === 'anime' ? (x.subtype || 'Anime').toUpperCase() : x.kind === 'movie' ? 'MOVIE' : 'TV');
       const hl = (t) => { const s = String(t || ''), i = s.toLowerCase().indexOf(q.toLowerCase()); return i < 0 ? esc(s) : `${esc(s.slice(0, i))}<mark>${esc(s.slice(i, i + q.length))}</mark>${esc(s.slice(i + q.length))}`; };
@@ -423,7 +434,7 @@ const App = {
           <span class="sug-text"><b>${hl(top.title)}</b><small>${meta(top)}</small><span class="sug-badges">${top.lib ? '<span class="sug-lib">In library</span>' : ''}${top.rating ? `<span class="sug-rating">★ ${top.rating}%</span>` : ''}</span></span>
           <span class="sug-go">${icon('chev')}</span></button>` : ''}
         ${restHtml}
-        ${loading ? skel.repeat(items.length ? 2 : 4) : !items.length ? `<div class="sug-empty">${icon('searchX')}<span>No quick matches. Press <kbd>Enter</kbd> to search everything.</span></div>` : ''}
+        ${loading ? skel.repeat(items.length ? 2 : 4) : failure ? `<div class="sug-empty" role="status">${icon('searchX')}<span>${Number(failure.status) === 429 ? 'Quick search is temporarily busy. Please try again shortly.' : 'Quick matches couldn’t load. Try again or press Enter for full search.'}</span></div>` : !items.length ? `<div class="sug-empty">${icon('searchX')}<span>No quick matches. Press <kbd>Enter</kbd> to search everything.</span></div>` : ''}
         <div class="sug-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span></div>`;
       box.hidden = false;
       // Keyboard order follows what's on screen (the grouping can reorder results).
@@ -436,22 +447,22 @@ const App = {
       const q = input.value.trim();
       if (q.length < 2) return closeSug();
       const my = ++sugSeq;
-      const nq = norm(q);
       const local = []; // Library search lives only inside Your Jellyfin library.
       renderSug(q, local, true);
+      let failure = null;
       const [anime, tv] = await Promise.all([
-        Kitsu.searchWithGenres(q, 8).then(sfw).catch(() => Kitsu.search(q, 8).then(sfw).catch(() => [])),
+        Kitsu.quickSearch(q, 8).then(sfw).catch(error => { failure = error; return []; }),
         Trakt.search(q, 6).catch(() => []),
       ]);
       if (my !== sugSeq || input.value.trim() !== q) return;
       const seen = new Set(local.map((x) => x.lib.Id));
       const items = [...local];
       const add = (x) => { if (x.lib && seen.has(x.lib.Id)) return; if (x.lib) seen.add(x.lib.Id); items.push(x); };
-      anime.forEach((a) => add({ kind: 'anime', id: a.id, title: a.title, year: a.year, episodes: a.episodes, subtype: a.subtype, genres: a.genres, rating: a.rating, poster: a.poster, lib: this.libIndex?.find(a) }));
+      anime.forEach((a) => add({ kind: 'anime', id: a.id, title: a.title, year: a.year, episodes: a.episodes, subtype: a.subtype, genres: a.genres, rating: a.rating, poster: a.poster }));
       tv.filter((x) => !x.genres.includes('anime')).forEach((x) => add({ kind: x.kind, id: x.id, title: x.title, year: x.year, episodes: x.episodes, genres: (x.genres || []).map((g) => g.replace(/(^|-)\w/g, (c) => c.toUpperCase()).replace(/-/g, ' ')), rating: x.rating, poster: x.poster, lib: this.findByIds(x.ids, x.title, x.year, x.kind), raw: x }));
-      renderSug(q, items.slice(0, 8), false);
+      renderSug(q, items.slice(0, 8), false, failure);
     };
-    input.addEventListener('input', () => { syncSearchClear(); clearTimeout(sugTimer); sugTimer = setTimeout(runSug, 280); });
+    input.addEventListener('input', () => { syncSearchClear(); clearTimeout(sugTimer); ++sugSeq; if (input.value.trim().length < 2) return closeSug(); sugTimer = setTimeout(runSug, 280); });
     input.addEventListener('focus', () => { if (input.value.trim().length >= 2 && box.innerHTML) box.hidden = false; });
     input.addEventListener('keydown', (e) => {
       if (box.hidden) return;
@@ -483,8 +494,8 @@ const App = {
     document.addEventListener('click', (e) => { if (!e.target.closest('.bell-wrap')) Notifier.close(); });
     if (/Mac/i.test(navigator.platform)) $('#tb-search kbd').textContent = '⌘ F';
     document.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && !$('#shell').hidden && $('#player').hidden) { e.preventDefault(); $('#tb-q').focus(); $('#tb-q').select(); }
-      else if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.target.matches('input, textarea, select') && $('#modal').hidden && !$('#shell').hidden && $('#player').hidden && actionForKey(e) === 'search') { e.preventDefault(); $('#tb-q').focus(); $('#tb-q').select(); }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && !$('#shell').hidden && $('#player').hidden) { e.preventDefault(); focusDockSearch(); }
+      else if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.target.matches('input, textarea, select') && $('#modal').hidden && !$('#shell').hidden && $('#player').hidden && actionForKey(e) === 'search') { e.preventDefault(); focusDockSearch(); }
     });
 
     // Animate titles as they're added: a whole page, an infinite-scroll batch, or a redrawn list.
@@ -849,13 +860,15 @@ const App = {
 
   /* ---------------- navigation ---------------- */
   nav(view, params = {}, push = true, quiet = false) {
+    this.myListResize?.disconnect();this.myListResize=null;
+    const sameTitleRefresh=quiet&&['anime','show'].includes(view)&&this.view===view&&String(this.params.id)===String(params.id)&&String(this.params.season||'')===String(params.season||'');
     const tabChange=typeof TitlePanels!=='undefined'?TitlePanels.prepare(this.view,this.params,view,params,quiet,$('#main')):null;
     if (push && this.view) this.history.push({ view: this.view, params: this.params, scroll: $('#main').scrollTop });
     this.closeEpMenu();
     if (this.selected.size && (view !== 'show' || params.id !== this.selSeries || String(params.season) !== String(this.params.season))) this.clearSelection();
     this.view = view; this.params = params;
     clearInterval(this.carouselTimer);
-    clearInterval(this.ynRotationTimer);
+    this.ynCycleCleanup?.();this.ynCycleCleanup=null;clearTimeout(this.ynRotationTimer);
     clearInterval(this.ynTimer);
     if (view !== 'browse') $('#main').onscroll = null;
     $('#tb-back').disabled = !this.history.length;
@@ -883,7 +896,10 @@ const App = {
       if(quiet){clearTimeout(this.viewInTimer);main.classList.remove('view-in');}
       this.renderQuiet = quiet; // quiet refreshes don't replay the card animations
       const retainedTitle=tabChange&&TitlePanels.commit(tabChange,html);
-      if(!retainedTitle)main.innerHTML = html;
+      if(!retainedTitle){
+        if(sameTitleRefresh&&typeof TitlePanels!=='undefined'&&TitlePanels.preserveEpisodeImages){const template=document.createElement('template');template.innerHTML=html;TitlePanels.preserveEpisodeImages(main,template.content);main.replaceChildren(template.content);}
+        else main.innerHTML = html;
+      }
       if(view==='home'&&typeof HomeReads!=='undefined')HomeReads.markPaint(id,html);
       if(!retainedTitle)this.mountPageShortcuts(main);
       if(view==='home'&&this.homeBrand){
@@ -935,6 +951,7 @@ const App = {
       case 'series': return this.openItem(d.id, d.season);
       case 'movie': return this.nav('movie', { id: d.id });
       case 'media': return this.nav('media', { id: d.id });
+      case 'animationTitle': return this.nav('animation', { id: d.id });
       case 'playMovie': return this.playMovie(d.id);
       case 'anilistLogin': return this.anilistLogin();
       case 'anilistLogout': await AniList.logout(); this.updateWho(); toast('Signed out of AniList', 'good'); return this.refresh();
@@ -1087,6 +1104,7 @@ const App = {
       case 'clearMatches': this.settings.autoNotAnime = {}; await this.saveSettings(); await Matcher.clearAll(); await this.refreshLibrary(); this.matches = {}; this.libIndex = buildLibraryIndex([], {}); return toast('Kitsu matches reset', 'good');
       case 'refresh': await this.refreshLibrary(); toast('Library refreshed', 'good'); return this.refresh();
       case 'syncSeason': return this.syncSeason(d.series, Number(d.season));
+      case 'retryJellyfinLibraries': await this.refreshLibrary(); return this.refresh();
       case 'goSettings': return this.nav('settings');
       case 'goProfile': return this.nav('profile');
       case 'setAnime': {
@@ -1123,14 +1141,18 @@ const App = {
           const {entries=[]}=await Tracker.list('planned',0,200).catch(()=>{planningFailed=true;return {entries:[]};});
           const list=sfw(entries.map(e=>e.anime).filter(Boolean));if(list.length)return list;
         }
-        return popularUnwatchedPool({skipList:planningFailed});
+        return popularUnwatchedPool({skipList:planningFailed,wideCatalog:source==='catalog'});
       })().then(list=>{const items=[...new Map((list||[]).filter(a=>a?.id).map(a=>[String(a.id),a])).values()];if(items.length){cache.items=items;cache.itemsAt=Date.now();return items;}if(previous?.items?.length){cache.items=previous.items;cache.itemsAt=previous.itemsAt;return previous.items;}if(this.shufflePool===cache)this.shufflePool=null;return [];}).catch(error=>{if(key===this.shuffleKey()&&previous?.items?.length){cache.items=previous.items;cache.itemsAt=previous.itemsAt;return previous.items;}if(this.shufflePool===cache)this.shufflePool=null;throw error;});
     }
     const pool=await cache.promise;if(key!==this.shuffleKey())return null;if(!pool.length)return null;if(this.shufflePool!==cache)return null;
     let pick=this.shufflePick;
     if(!pick||pick.cache!==cache){
-      const alternatives=pool.filter(a=>String(a.id)!==String(this.lastShuffleId)),candidates=alternatives.length?alternatives:pool;
-      const a=candidates[Math.floor(Math.random()*candidates.length)];if(!a)return null;
+      const recent=this.shuffleHistory?.key===key?this.shuffleHistory.ids:[];
+      const seen=new Set(recent);
+      const candidates=pool.filter(a=>!seen.has(String(a.id)));
+      const a=candidates.length
+        ? candidates[Math.floor(Math.random()*candidates.length)]
+        : pool.reduce((oldest,item)=>recent.indexOf(String(item.id))<recent.indexOf(String(oldest.id))?item:oldest);
       pick={cache,a,ready:null};this.shufflePick=pick;
       // Resolve the catalog mapping before a click, then warm only public title data.
       pick.ready=(async()=>{
@@ -1154,8 +1176,12 @@ const App = {
         const pick=await this.prepareShuffle();if(key!==this.shuffleKey()||rid!==this.renderId)return;
         if(!pick)return this.shuffleNotice('No suitable pick was returned. Try Random again in a moment.');
         const mapped=await pick.ready;if(key!==this.shuffleKey()||rid!==this.renderId)return;
-        if(!mapped){this.lastShuffleId=pick.a.id;this.shufflePick=null;return this.shuffleNotice('That pick couldn’t be matched. Try another pick.');}
-        this.lastShuffleId=pick.a.id;this.shufflePick=null;this.shuffleNoticeState=null;
+        const pickedId=String(pick.a.id);
+        const recent=this.shuffleHistory?.key===key?this.shuffleHistory.ids:[];
+        this.shuffleHistory={key,ids:[...recent.filter(id=>id!==pickedId),pickedId].slice(-20)};
+        this.shufflePick=null;
+        if(!mapped)return this.shuffleNotice('That pick couldn’t be matched. Try another pick.');
+        this.shuffleNoticeState=null;
         const a=pick.a;
         phase='open';return await this.act('anime',{id:mapped,mal:a.malId||'',titles:JSON.stringify(a.titles||[])});
       }
@@ -1682,10 +1708,10 @@ const App = {
     const fakeEp = { Id: `remote-${kitsuId}-${episodeNum}`, Name: movie ? title : `Episode ${episodeNum}`,
       Type: movie ? 'Movie' : 'Episode', IndexNumber: episodeNum, ParentIndexNumber: playbackSeason, SeriesName: title };
     const total = movie ? 1 : Number(knownMatch?.episodes) || Number(publicMeta?.episodes) || Number(totalHint) || 0;
-    const remoteEpisodes = movie ? [fakeEp] : listing.episodes.filter(n=>!total||n<=total).map(n=>({...fakeEp,Id:`remote-${kitsuId}-${n}`,Name:`Episode ${n}`,IndexNumber:n}));
+    const remoteEpisodes = movie ? [fakeEp] : listing.episodes.map(n=>({...fakeEp,Id:`remote-${kitsuId}-${n}`,Name:`Episode ${n}`,IndexNumber:n}));
     return Player.open({ episode: fakeEp, series: { Id: `kitsu-${kitsuId}`, Name: title },
       season: { Id: 's'+playbackSeason, IndexNumber: playbackSeason }, episodes: remoteEpisodes, match: knownMatch || { id: kitsuId, title, titleAliases:resolvedAliases, ...identity, mediaFormat:resolvedFormat, episodes: total || null },
-      provider, audio, remoteOnly: true, movie }, () => { if (['anime','home'].includes(this.view)) this.refresh(); }); // progress may have moved
+      provider, audio, remoteOnly: true, movie, poster }, () => { if (['anime','home'].includes(this.view)) this.refresh(); }); // progress may have moved
   },
   async requestAnime(kitsuId) {
     let anime;
@@ -1960,7 +1986,7 @@ const TV = {
 const SHUFFLE_FROM = [
   ['planning', 'Your Planning list, or something popular if it’s empty', 'Planning list'],
   ['popular', 'Popular shows you haven’t seen', 'Popular shows you haven’t seen'],
-
+  ['catalog', 'Wider catalog — more titles with complete details', 'Wider catalog'],
 ];
 function shuffleLabel(v, short = false) {
   const source=(v==='watching'?'planning':v||'library');const effective=source==='library'?'planning':source;
@@ -1995,10 +2021,39 @@ function pickShuffleSource() {
   });
 }
 // A random popular anime that isn't already on your list (completed, watching, dropped…).
-async function popularUnwatchedPool({skipList=false}={}) {
+async function popularUnwatchedPool({skipList=false,wideCatalog=false}={}) {
+  const filters={sort:'popular',format:'TV,movie,ONA,OVA'};
+  let bootstrapTask;
+  if(wideCatalog){
+    // Only public catalog data is reused. Account exclusions and filters are reapplied below.
+    const key=(typeof KITSU_BASE==='string'?KITSU_BASE:'')+'|'+(typeof App!=='undefined'?App.settings?.titleLang||'en':'en');
+    let entry=popularUnwatchedPool.catalogBootstrap;
+    if(!entry||entry.key!==key||Date.now()-entry.at>300000){
+      entry={key,at:Date.now(),promise:null};popularUnwatchedPool.catalogBootstrap=entry;
+      entry.promise=Promise.resolve().then(()=>Kitsu.browse(filters,0,20)).then(first=>{const total=Number(first.total);if(first.total==null||!Number.isInteger(total)||total<0||total>200000)throw Error('Catalog size is unavailable');entry.at=Date.now();return first;}).catch(error=>{if(popularUnwatchedPool.catalogBootstrap===entry)delete popularUnwatchedPool.catalogBootstrap;throw error;});
+    }
+    // Attach rejection handling now, while the independent watchlist read is running.
+    bootstrapTask=entry.promise.then(value=>({value}),error=>({error}));
+  }
   const mine=!skipList&&Tracker.loggedIn()?await Tracker.list('',0,500).then(r=>r.entries).catch(()=>[]):[],onList=new Set();
   for(const e of mine){if(!e.anime||e.status==='planned')continue;onList.add(String(e.anime.id));for(const t of e.anime.titles||[])if(titleKey(t))onList.add(titleKey(t));}
-  const eligible=page=>{const safe=sfw(page),fresh=safe.filter(a=>!onList.has(String(a.id))&&!(a.titles||[]).some(t=>onList.has(titleKey(t))));return fresh.length?fresh:safe;};
+  const documented=a=>{const story=String(a.synopsis||'').replace(/<[^>]*>/g,' ').trim();return !!a.title?.trim()&&!!a.poster&&/^\d{4}$/.test(String(a.year||''))&&story.length>=100&&!/^(?:(?:the )?(?:second|third|fourth|fifth|sixth|\d+(?:st|nd|rd|th))\s+(?:season|part|cour)\s+of\b|(?:a full )?synopsis (?:is )?(?:not |unavailable)|no (?:synopsis|description))/i.test(story)&&(a.status!=='finished'||Number(a.episodes)>0);};
+  const eligible=page=>{const safe=sfw(page).filter(a=>!wideCatalog||documented(a)),fresh=safe.filter(a=>!onList.has(String(a.id))&&!(a.titles||[]).some(t=>onList.has(titleKey(t))));return fresh.length?fresh:safe;};
+  if(wideCatalog){
+    // Broader discovery stays within the top 5,000 and skips thin catalog entries.
+    const bootstrap=await bootstrapTask;let first;
+    if(bootstrap.error){const error=bootstrap.error;if(error.name==='AbortError')throw error;const saved=eligible(Kitsu.recentDiscovery?.()||[]);if(saved.length)return saved;throw error;}else first=bootstrap.value;
+    const total=Number(first.total);
+    if(total<=20)return eligible(first.items||[]);
+    const pages=Math.ceil(Math.min(total,5000)/20),start=Math.floor(Math.random()*pages);
+    const offsets=[...new Set([0,Math.max(1,Math.floor(pages*.37)),Math.max(2,Math.floor(pages*.71))].map(shift=>((start+shift)%pages)*20))];
+    let failure;
+    for(const offset of offsets){try{const response=offset===0?first:await Kitsu.browse(filters,offset,20),page=eligible(response.items||[]);if(page.length)return page;}catch(error){if(error.name==='AbortError')throw error;failure=error;if(Number(error.status)===429)break;}}
+    const saved=eligible(first.items||[]);if(saved.length)return saved;
+    const remembered=eligible(Kitsu.recentDiscovery?.()||[]);if(remembered.length)return remembered;
+    if(failure)throw failure;
+    return [];
+  }
   const remembered=eligible(Kitsu.recentDiscovery?.()||[]);if(remembered.length)return remembered;
   const start=Math.floor(Math.random()*25);
   // A filtered or sparse page is not an exhausted catalog. Try a bounded set of different pages.
@@ -2014,12 +2069,10 @@ async function popularUnwatchedPool({skipList=false}={}) {
 /* ================================ ROW ARROWS ================================ */
 // Rows scroll with arrow buttons instead of scrollbars.
 function updateRailArrows(root = document) {
-  root.querySelectorAll('.rail-wrap').forEach((w) => {
-    const r = w.querySelector('.rail');
-    const max = r.scrollWidth - r.clientWidth;
-    w.querySelector('.rail-arrow.left').hidden = r.scrollLeft <= 4;
-    w.querySelector('.rail-arrow.right').hidden = r.scrollLeft >= max - 4;
-  });
+  const wraps=root.matches?.('.rail-wrap')?[root]:[...root.querySelectorAll('.rail-wrap')];
+  // Read all shelf geometry before changing visibility; interleaving these forces layout per shelf.
+  const states=wraps.map(w=>{const r=w.querySelector('.rail'),max=r.scrollWidth-r.clientWidth,offset=r.scrollLeft;return {left:w.querySelector('.rail-arrow.left'),right:w.querySelector('.rail-arrow.right'),hideLeft:offset<=4,hideRight:offset>=max-4};});
+  for(const state of states){if(state.left.hidden!==state.hideLeft)state.left.hidden=state.hideLeft;if(state.right.hidden!==state.hideRight)state.right.hidden=state.hideRight;}
 }
 document.addEventListener('click', (e) => {
   const a = e.target.closest('.rail-arrow');
@@ -2028,7 +2081,7 @@ document.addEventListener('click', (e) => {
   const r = a.parentElement.querySelector('.rail');
   r.scrollBy({ left: (a.classList.contains('left') ? -1 : 1) * r.clientWidth * 0.85, behavior: 'smooth' });
 }, true);
-document.addEventListener('scroll', (e) => { if (e.target.classList?.contains('rail')) updateRailArrows(e.target.parentElement.parentElement); }, true);
+document.addEventListener('scroll', (e) => { if (e.target.classList?.contains('rail')) updateRailArrows(e.target.parentElement); }, true);
 window.addEventListener('resize', () => updateRailArrows());
 
 /* ================================ NOTIFICATIONS ================================ */
@@ -2039,7 +2092,7 @@ const Notifier = {
   list: [], timer: null,
 
   async start() {
-    this.list = (await window.native.get('notifications')) || [];
+    this.list = ((await window.native.get('notifications')) || []).filter(n => n.type !== 'episode');
     this.render();
     this.check();
     clearInterval(this.timer);
@@ -2053,25 +2106,7 @@ const Notifier = {
     if(!['library','show','movie'].includes(App.view))return;
     let fresh = [];
     const known = new Set(this.list.map((n) => n.key));
-    let since = await window.native.get('notifSince');
-    if (!since) since = new Date(Date.now() - 3 * 86400000).toISOString(); // first run: last 3 days only
-
-    // 1) New episodes for shows you've started
-    try {
-      const started = new Set(App.allItems.filter((x) => x.Type === 'Series' && (
-        x.UserData?.PlayedPercentage > 0 || (x.RecursiveItemCount && x.UserData?.UnplayedItemCount < x.RecursiveItemCount)
-      )).map((x) => x.Id));
-      const eps = await Jellyfin.recentEpisodes();
-      for (const ep of eps) {
-        if (!ep.DateCreated || ep.DateCreated <= since) continue;
-        if (ep.UserData?.Played || !started.has(ep.SeriesId)) continue;
-        const key = `ep:${ep.Id}`;
-        if (known.has(key)) continue;
-        fresh.push({ key, type: 'episode', title: ep.SeriesName, body: `New: ${epLabel(ep)}`, img: Jellyfin.img(ep.SeriesId, 'Primary', { fillHeight: 160 }), act: 'play', id: ep.Id, series: ep.SeriesId, at: Date.now() });
-      }
-    } catch { /* offline - try later */ }
-
-    // 2) Requests that are now in the library
+    // Requests that are now in the library
     try {
       for (const r of await Requests.list()) {
         const key = `req:${r.kitsuId}`;
@@ -2083,7 +2118,6 @@ const Notifier = {
     } catch { /* ignore */ }
 
     if(typeof NotificationPrefs!=='undefined')fresh=fresh.filter(n=>NotificationPrefs.allows(n.type));
-    await window.native.set('notifSince', new Date().toISOString());
     if (!fresh.length) return;
     this.list = [...fresh, ...this.list];
     await this.save();
@@ -2114,9 +2148,9 @@ const Notifier = {
     panel.classList.toggle('fresh', opening);
     const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`; };
     const kind = (n) => (n.type==='message'?['Message','chat']:n.type==='invite'?['Watch invitation','clock']:n.type==='message-request'?['Message request','chat']:n.type === 'friend' ? ['Friend request','user'] : n.type === 'request' ? ['Request ready', 'checkCircle'] : ['New episode', 'play']);
-    // Filter tabs (All / Episodes / Requests), then the list grouped by day.
+    // Filter by notification category, then group by day.
     const filter = this.filter || 'all';
-    const visible=this.list.filter(n=>(!n.owner||n.owner===Cloud.ident())&&(typeof NotificationPrefs==='undefined'||NotificationPrefs.allows(n.type)));const counts = { all: visible.length, episode: visible.filter(n=>n.type==='episode').length, request: visible.filter(n=>n.type==='request').length, friend:visible.filter(n=>n.type==='friend').length };
+    const visible=this.list.filter(n=>(!n.owner||n.owner===Cloud.ident())&&(typeof NotificationPrefs==='undefined'||NotificationPrefs.allows(n.type)));const counts = { all: visible.length, request: visible.filter(n=>n.type==='request').length, friend:visible.filter(n=>n.type==='friend').length };
     const shown = this.list.map((n, i) => [n, i]).filter(([n])=>(!n.owner||n.owner===Cloud.ident())&&(typeof NotificationPrefs==='undefined'||NotificationPrefs.allows(n.type))).filter(([n]) => filter === 'all' || n.type === filter);
     const day0 = new Date(); day0.setHours(0, 0, 0, 0);
     const group = (t) => (t >= +day0 ? 'Today' : t >= +day0 - 86400000 ? 'Yesterday' : 'Earlier');
@@ -2129,12 +2163,12 @@ const Notifier = {
           <span class="n-acts">${n.act === 'play' ? `<button class="n-act play" data-n="play" data-i="${i}" title="Play now">${icon('play', 'fill')}</button>` : ''}<button class="n-act" data-n="read" data-i="${i}" title="${n.read ? 'Mark unread' : 'Mark read'}">${icon(n.read ? 'bell' : 'check')}</button><button class="n-act" data-n="dismiss" data-i="${i}" title="Dismiss">${icon('close')}</button></span>
         </div>`;
     }).join('');
-    const tabs = this.list.length ? `<div class="n-tabs" role="tablist">${[['all', 'All'], ['episode', 'Episodes'], ['request', 'Requests'],['friend','Friends']].filter(([v]) => v === 'all' || counts[v]).map(([v, l]) => `<button class="n-tab ${filter === v ? 'on' : ''}" data-filter="${v}" role="tab" aria-selected="${filter === v}">${l}<small>${counts[v]}</small></button>`).join('')}</div>` : '';
+    const tabs = this.list.length ? `<div class="n-tabs" role="tablist">${[['all', 'All'], ['request', 'Requests'],['friend','Friends']].filter(([v]) => v === 'all' || counts[v]).map(([v, l]) => `<button class="n-tab ${filter === v ? 'on' : ''}" data-filter="${v}" role="tab" aria-selected="${filter === v}">${l}<small>${counts[v]}</small></button>`).join('')}</div>` : '';
     panel.innerHTML = `<div class="notif-head"><span class="n-bell">${icon('bell')}</span><b>Notifications</b>${c ? `<span class="notif-new">${c} new</span>` : ''}<span class="spacer"></span>
         ${this.list.length ? `${c ? `<button class="notif-tool" id="n-read" title="Mark all read">${icon('check')}<span>Read all</span></button>` : ''}<button class="notif-tool" id="n-clear" title="Clear all">${icon('trash')}<span>Clear</span></button>` : ''}</div>
       ${tabs}
       ${this.list.length ? `<div class="notif-list">${rows || '<div class="n-none">Nothing in this filter.</div>'}</div>`
-        : `<div class="notif-empty"><span class="notif-empty-bell" aria-hidden="true">${icon('bell')}</span><b>You’re all caught up</b><span>New episodes of shows you watch and finished requests land here.</span></div>`}
+        : `<div class="notif-empty"><span class="notif-empty-bell" aria-hidden="true">${icon('bell')}</span><b>You’re all caught up</b><span>Fulfilled library requests, messages, and invitations land here.</span></div>`}
       <div class="notif-foot"><button class="link-btn" data-n="schedule">${icon('calendar')}See what’s airing this week</button></div>`;
     // One handler for the panel; it keeps clicks from reaching the "click outside closes" listener (rows get redrawn).
     panel.onclick = async (e) => {
@@ -2275,15 +2309,17 @@ function setEpisodeThumb(row,sources){
  const thumb=row.querySelector('.thumb'),img=thumb?.querySelector('img');if(!img||!row.isConnected)return;
  const episodeOnly=thumb.dataset.episodeOnly==='1',fallback=episodeOnly?'':thumb.dataset.fallback;if(episodeOnly)thumb.style.backgroundImage='';if(fallback&&!thumb.classList.contains?.('thumb-pending')){thumb.style.backgroundImage='url('+JSON.stringify(fallback)+')';thumb.style.backgroundSize='cover';thumb.style.backgroundPosition='center';}
  const candidates=[...new Set([...sources,episodeOnly?'':thumb.dataset.poster].filter(u=>u&&(!episodeOnly||(u!==thumb.dataset.fallback&&u!==thumb.dataset.poster))))],current=img.getAttribute('src');if(img.naturalWidth&&candidates.includes(current)){candidates.splice(candidates.indexOf(current),1);candidates.unshift(current);}const key=JSON.stringify(candidates);if(img._thumbKey===key)return;img._thumbKey=key;img._thumbFailed??=new Set();
- const next=()=>{if(!row.isConnected||img._thumbKey!==key)return;const url=candidates.find(u=>!img._thumbFailed.has(u));if(!url){img.style.visibility='hidden';if(episodeOnly){thumb.classList.remove('thumb-pending');thumb.classList.add('thumb-unavailable');}return;}img.hidden=false;img.style.visibility='';
- const ready=()=>{if(row.isConnected&&img._thumbKey===key){img.classList.add('ready');thumb.classList.remove('thumb-pending');thumb.classList.remove('thumb-unavailable');const artKey=thumb.dataset.episodeArt;if(artKey&&url!==fallback&&url!==thumb.dataset.poster){setEpisodeThumb.cache??=new Map();setEpisodeThumb.cache.set(artKey,url);if(setEpisodeThumb.cache.size>300)setEpisodeThumb.cache.delete(setEpisodeThumb.cache.keys().next().value);}
+ const next=()=>{if(!row.isConnected||img._thumbKey!==key)return;let url=candidates.find(u=>!img._thumbFailed.has(u));if(!url){img.style.visibility='hidden';if(episodeOnly){thumb.classList.remove('thumb-pending');thumb.classList.add('thumb-unavailable');}return;}img.hidden=false;img.style.visibility='';
+ const attempt=img._thumbAttempt=(img._thumbAttempt||0)+1;let requestedWidth=0;
+ const current=()=>row.isConnected&&img._thumbKey===key&&img._thumbAttempt===attempt;
+ const ready=()=>{if(current()){img.classList.add('ready');thumb.classList.remove('thumb-pending');thumb.classList.remove('thumb-unavailable');const artKey=thumb.dataset.episodeArt;if(artKey&&url!==fallback&&url!==thumb.dataset.poster){setEpisodeThumb.cache??=new Map();setEpisodeThumb.cache.set(artKey,url);if(setEpisodeThumb.cache.size>300)setEpisodeThumb.cache.delete(setEpisodeThumb.cache.keys().next().value);}
  if(episodeOnly&&typeof Image!=='undefined'&&img.naturalWidth){
   const target=Math.min(1280,Math.max(400,(thumb.clientWidth||400)*(window.devicePixelRatio||1)));
   if(img.naturalWidth<target)for(const other of candidates){if(other===url||img._thumbFailed.has(other))continue;
-   const probe=new Image();probe.onload=()=>{if(row.isConnected&&img._thumbKey===key&&probe.naturalWidth>img.naturalWidth*1.15){img.onload=()=>{if(row.isConnected&&img._thumbKey===key){img.classList.add('ready');setEpisodeThumb.cache?.set(thumb.dataset.episodeArt,other);}};img.src=other;}};probe.src=other;
+   const probe=new Image();probe.onload=()=>{if(current()&&!img._thumbFailed.has(other)&&probe.naturalWidth>Math.max(img.naturalWidth,requestedWidth)*1.15){requestedWidth=probe.naturalWidth;url=other;img.onload=ready;img.src=other;}};probe.src=other;
   }
  }
- }};img.onload=ready;img.onerror=()=>{const failed=img.getAttribute('src')||url;if(setEpisodeThumb.cache?.get(thumb.dataset.episodeArt)===failed)setEpisodeThumb.cache.delete(thumb.dataset.episodeArt);img._thumbFailed.add(failed);img.classList.remove('ready');next();};
+ }};img.onload=ready;img.onerror=()=>{if(!current())return;const failed=img.getAttribute('src')||url;if(setEpisodeThumb.cache?.get(thumb.dataset.episodeArt)===failed)setEpisodeThumb.cache.delete(thumb.dataset.episodeArt);img._thumbFailed.add(failed);img.classList.remove('ready');next();};
  if(img.getAttribute('src')!==url){img.classList.remove('ready');img.src=url;}if(img.complete&&img.naturalWidth)ready();};next();thumb.classList.remove('skel');
 }
 function retryEpisodeMetadata(rows,rid,retry){
@@ -2303,6 +2339,7 @@ async function fillMissingThumbs(rid) {
     const n = Number(r.dataset.kthumb), src = zip?.episodes?.[n]?.image || byNum.get(n) || App.showAl?.streams?.[n]?.thumb, img = r.querySelector('.thumb img');
     if (src && img) { img.classList.remove('ready'); img.src = src; }
   }
+  if(eps.partial)retryEpisodeMetadata(rows,rid,()=>fillMissingThumbs(rid));
 }
 
 // Title-page backdrop. The page opens with the quick first guess (usually AniList's banner); this then tries every
@@ -3011,10 +3048,10 @@ function yourNextHero(queue, failed = false) {
         <span class="yn-meta"><b>${esc(it.title)}</b><small>${esc(it.ep)}</small><em class="${it.wait != null ? 'wait' : ''}" ${it.wait > 0 ? `data-until="${it.wait}"` : ''}>${esc(it.wait > 0 ? untilText(it.wait) : it.badge)}</em></span></button>`).join('')}
     </div></aside></section>`;
 }
-// Legacy timing preferences retain their relative pace, with 40% less time per slide.
+// Preserve saved speed tiers while giving each slide more time to read.
 function spotlightDuration(value = App.settings.spotlightMs) {
-  const legacy = {5000:3000,8000:4800,12000:7200};
-  return legacy[value] || ([3000,4800,7200].includes(Number(value)) ? Number(value) : 4800);
+  const legacy = {3000:5000,4800:8000,7200:12000};
+  return legacy[value] || ([5000,8000,12000].includes(Number(value)) ? Number(value) : 8000);
 }
 function queueArtworkScore(image, box, dpr = 1) {
   if (!image?.w || !image?.h || !box.width || !box.height) return 0;
@@ -3025,11 +3062,19 @@ function queueArtworkScore(image, box, dpr = 1) {
   if(ratio<1.4||image.w<960||image.h<300||retained<.22)return 0;
   return Math.min(2,pixels)*retained;
 }
+function swapQueueHero(hero, markup) {
+  hero.querySelector?.('.yn-outgoing')?.remove();
+  const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches||document.body?.classList.contains('reduce-motion');
+  const outgoing=hero.firstElementChild&&!reduced?document.createElement('div'):null;
+  if(outgoing){outgoing.className='yn-outgoing';outgoing.innerHTML=hero.innerHTML;outgoing.inert=true;outgoing.setAttribute('aria-hidden','true');}
+  hero.classList.add('swap');hero.innerHTML=markup;
+  if(outgoing){hero.append(outgoing);const fade=outgoing.animate([{opacity:1},{opacity:0}],{duration:420,easing:'cubic-bezier(.22,1,.36,1)',fill:'forwards'});fade.finished.then(()=>outgoing.remove(),()=>outgoing.remove());}
+}
 const queueArtCache = new Map();
 function bindYourNext(rid) {
-  const sec=$('#yn');if(!sec)return;
-  const queue=JSON.parse(sec.dataset.queue||'[]');let selected=0,generation=0,hovering=false,visible=true,artPending=false;
-  const alive=()=>!App.stale(rid)&&sec.isConnected;
+  const sec=$('#yn');if(!sec)return;App.ynCycleCleanup?.();
+  const queue=JSON.parse(sec.dataset.queue||'[]');let selected=0,generation=0,hovering=false,visible=true,artPending=false,stopped=false;
+  const alive=()=>!stopped&&!App.stale(rid)&&sec.isConnected;
   const stale=version=>!alive()||version!==generation;
   const measure=u=>typeof ArtworkImages!=='undefined'?ArtworkImages.measure(u,5000):new Promise(resolve=>{const image=new Image(),timer=setTimeout(()=>resolve(null),5000);image.onload=()=>{clearTimeout(timer);resolve({u,w:image.naturalWidth,h:image.naturalHeight});};image.onerror=()=>{clearTimeout(timer);resolve(null);};image.src=u;});
   // The sharpest landscape art for a queue item (library backdrop, TheTVDB fanart, AniList banner, then Trakt), found once
@@ -3079,12 +3124,15 @@ function bindYourNext(rid) {
   const keepInView=()=>{const ql=sec.querySelector('.yn-qlist'),on=sec.querySelector('.yn-item.on');if(!ql||!on)return;
    if(ql.scrollHeight>ql.clientHeight+2){if(on.offsetTop<ql.scrollTop+8||on.offsetTop+on.offsetHeight>ql.scrollTop+ql.clientHeight-24)ql.scrollTo({top:Math.max(0,on.offsetTop-12),behavior:'smooth'});}
    else if(ql.scrollWidth>ql.clientWidth+2&&(on.offsetLeft<ql.scrollLeft||on.offsetLeft+on.offsetWidth>ql.scrollLeft+ql.clientWidth))ql.scrollTo({left:Math.max(0,on.offsetLeft-16),behavior:'smooth'});};
-  const choose=index=>{if(!alive()||!queue.length||!Number.isInteger(index))return;artPending=true;selected=(index+queue.length)%queue.length;generation++;sec.querySelectorAll('.yn-item').forEach((item,i)=>{item.classList.toggle('on',i===selected);item.setAttribute('aria-pressed',String(i===selected));});keepInView();showTint(sec,null);const hero=sec.querySelector('#yn-hero');hero.classList.remove('swap');void hero.offsetWidth;hero.classList.add('swap');hero.innerHTML=ynHero(queue[selected]);const version=generation;dress(queue[selected],version).catch(error=>console.warn('Queue artwork:',error.message)).finally(()=>{if(version===generation)artPending=false;});};
-  const paused=()=>artPending||hovering||!visible||document.hidden||!$('#player')?.hidden||sec.contains(document.activeElement);
-  let rotationTimer;const rotate=()=>{if(!alive())return;clearInterval(rotationTimer);if(queue.length>1)rotationTimer=App.ynRotationTimer=setInterval(()=>{if(!alive()){clearInterval(rotationTimer);return;}if(!paused())choose(selected+1);},spotlightDuration());};
+  const choose=index=>{if(!alive()||!queue.length||!Number.isInteger(index))return;const target=(index+queue.length)%queue.length;if(generation&&target===selected)return;artPending=true;selected=(index+queue.length)%queue.length;generation++;sec.querySelectorAll('.yn-item').forEach((item,i)=>{item.classList.toggle('on',i===selected);item.setAttribute('aria-pressed',String(i===selected));});keepInView();showTint(sec,null);const hero=sec.querySelector('#yn-hero');swapQueueHero(hero,ynHero(queue[selected]));const version=generation;const settled=()=>{if(stale(version)||!artPending)return;artPending=false;rotate();};const deadline=setTimeout(settled,2500);dress(queue[selected],version).catch(error=>console.warn('Queue artwork:',error.message)).finally(()=>{clearTimeout(deadline);settled();});};
+  const paused=()=>artPending||hovering||!visible||document.hidden||!$('#player')?.hidden||(sec.contains(document.activeElement)&&document.activeElement?.matches?.(':focus-visible'));
+  let rotationTimer;const rotate=()=>{clearTimeout(rotationTimer);if(!alive()||queue.length<2)return;rotationTimer=App.ynRotationTimer=setTimeout(()=>{if(!alive())return;if(paused())rotate();else choose(selected+1);},spotlightDuration());};
   sec.querySelector('.yn-queue').onclick=e=>{const button=e.target.closest('[data-yn]');if(button){choose(Number(button.dataset.yn));rotate();}};
   sec.onmouseenter=()=>hovering=true;sec.onmouseleave=()=>{hovering=false;rotate();};
-  new IntersectionObserver(([entry],observer)=>{if(!sec.isConnected){observer.disconnect();return;}visible=entry.isIntersecting;},{threshold:.35}).observe(sec);
+  sec.onfocusin=()=>rotate();sec.onfocusout=()=>setTimeout(rotate,0);
+  const observer=new IntersectionObserver(([entry],observer)=>{if(!sec.isConnected){observer.disconnect();return;}visible=entry.isIntersecting;rotate();},{threshold:.35});observer.observe(sec);
+  const visibility=()=>rotate();document.addEventListener?.('visibilitychange',visibility);
+  App.ynCycleCleanup=()=>{stopped=true;clearTimeout(rotationTimer);observer.disconnect?.();document.removeEventListener?.('visibilitychange',visibility);};
   choose(0);rotate();
   // Then, in the background (two at a time, after Home has drawn), the rest of the queue's art: every preview fills in
   // with its real banner, and picking any of them swaps straight away.
@@ -3347,10 +3395,11 @@ function updateText(s) {
 }
 
 // Loading follows readiness; start the short entrance when the native window becomes visible.
-function replaySplash(el=$('#splash')){if(!el||el.hidden)return;el.getAnimations?.({subtree:true}).forEach(animation=>{animation.cancel();animation.play();});}
+function replaySplash(el=$('#splash')){if(!el||el.hidden)return;el.getAnimations?.({subtree:true}).forEach(animation=>{animation.currentTime=0;animation.play();});}
 let splashExitTimer=null;
 let splashShownAt=null,splashReady=false;
-window.native?.onWindowShown?.(()=>{splashShownAt=Date.now();replaySplash();if(splashReady)hideSplash();});
+const startSplashEntrance=()=>{if(splashShownAt!==null)return;splashShownAt=Date.now();$('#splash')?.classList.remove('launch-pending');if(splashReady)hideSplash();};
+if(window.native?.onWindowShown)window.native.onWindowShown(startSplashEntrance);else startSplashEntrance();
 function splash(msg){
   const el=$('#splash');if(!el)return;
   clearTimeout(splashExitTimer);splashExitTimer=null;
@@ -3571,6 +3620,11 @@ async function listAiring() {
   for (const v of byId.values()) if (v.next) v.aired = Math.max(v.aired, v.next.episode - 1);
   return (anime) => byId.get(String(anime.id)) || (String(anime.id).startsWith('al:')?null:keysOf(anime).map((k) => byKey.get(k)).find(Boolean)) || null;
 }
+function myListBatchTarget(box,view,count,fillOnly=false){
+ if(view!=='grid')return count+(fillOnly?0:40);
+ const tracks=getComputedStyle(box).gridTemplateColumns.split(/\s+/).filter(x=>/^\d+(?:\.\d+)?px$/.test(x)).length,columns=Math.max(1,Math.min(80,tracks));
+ return Math.ceil((count+(fillOnly?0:40))/columns)*columns;
+}
 function myListScoreButton(e){return `<button class="ml-rate-btn ${e.rating?'is-rated':''}" data-act="editEntry" data-kitsu="${esc(e.anime.id)}" data-total="${esc(e.anime.episodes||0)}" data-title="${esc(e.anime.title)}" data-watched="${Number(e.progress)||0}" aria-label="Edit your score for ${esc(e.anime.title)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.78 5.63L21 9.54l-4.5 4.38 1.06 6.2L12 17.2l-5.56 2.92 1.06-6.2L3 9.54l6.22-.91Z"/></svg><span>${e.rating?`${esc(e.rating)} <small>/ 10</small>`:'Add score'}</span><span class="ml-rate-arrow" aria-hidden="true">↗</span></button>`;}
 // Episodes watched, time spent, completed and your mean score, over your whole list.
 function listStats(entries) {
@@ -3708,11 +3762,12 @@ function firstUsableArtwork(groups,measure,score,deadlineMs=2200){
 }
 const HomeReads={active:null,budgetMs:600,
  scope(){return queueScope()+':'+(typeof Cloud==='undefined'?'':Cloud.ident());},
- begin(rid){let b=this.active;if(!b||b.nextRid!==rid||b.scope!==this.scope())b={scope:this.scope(),rid,values:new Map(),pending:new Map(),deferred:new Set(),failed:new Set(),timer:null,nextRid:null,painted:false,dirty:false};b.rid=rid;b.nextRid=null;this.active=b;return b;},
+ begin(rid){let b=this.active;if(!b||b.nextRid!==rid||b.scope!==this.scope())b={scope:this.scope(),rid,values:new Map(),pending:new Map(),deferred:new Set(),failed:new Set(),timer:null,nextRid:null,painted:false,dirty:false};b.rid=rid;b.nextRid=null;b.deadline=Date.now()+this.budgetMs;this.active=b;return b;},
  markPaint(rid,html){const b=this.active;if(b?.rid!==rid)return;if(typeof HomeRefresh!=='undefined'&&html)HomeRefresh.record(b,html);b.painted=true;if(b.dirty)this.schedule(b);},
  schedule(b){b.dirty=true;clearTimeout(b.timer);b.timer=setTimeout(()=>{if(this.active!==b||App.view!=='home'||App.stale(b.rid)||b.scope!==this.scope()||!b.painted)return;if(Date.now()<(App.scrollUntil||0)||b.updating){this.schedule(b);return;}b.dirty=false;if(typeof HomeRefresh!=='undefined')Promise.resolve(HomeRefresh.refresh(b)).catch(()=>{});else{b.nextRid=App.renderId+1;Promise.resolve(App.refresh()).catch(()=>{});}},120);},
  async read(b,key,loader,fallback=[]){if(b.values.has(key))return b.values.get(key);if(b.pending.has(key)){b.deferred.add(key);return fallback;}
- const job=Promise.resolve().then(loader).catch(()=>{b.failed.add(key);return fallback;}).then(value=>{b.values.set(key,value);b.pending.delete(key);if(b.deferred.delete(key))this.schedule(b);return value;});b.pending.set(key,job);let timer;try{return await Promise.race([job,new Promise(resolve=>{timer=setTimeout(()=>{b.deferred.add(key);resolve(fallback);},this.budgetMs);})]);}finally{clearTimeout(timer);}
+ // Later dependencies share this render's remaining time; they still settle and hydrate their slots.
+ const job=Promise.resolve().then(loader).catch(()=>{b.failed.add(key);return fallback;}).then(value=>{b.values.set(key,value);b.pending.delete(key);if(b.deferred.delete(key))this.schedule(b);return value;});b.pending.set(key,job);let timer;try{return await Promise.race([job,new Promise(resolve=>{timer=setTimeout(()=>{b.deferred.add(key);resolve(fallback);},Math.max(0,b.deadline-Date.now()));})]);}finally{clearTimeout(timer);}
  }
 };
 
@@ -4219,6 +4274,48 @@ const Views = {
       </div>`;
   },
 
+  async animation({ id }, rid) {
+    let show;
+    try { show = await AnimationCatalog.details(id); }
+    catch { return '<div class="page"><div class="empty">Animation details are temporarily unavailable. <button class="btn ghost" data-act="retry">Try again</button></div></div>'; }
+    if (App.stale(rid)) return '';
+    const library = (App.allItems || []).filter(item => item.Type === 'Series' && (
+      (show.imdb && String(item.ProviderIds?.Imdb) === String(show.imdb)) ||
+      (show.tvdb && String(item.ProviderIds?.Tvdb) === String(show.tvdb))));
+    const groups = new Map();
+    for (const episode of show.episodes || []) {
+      if (!groups.has(episode.season)) groups.set(episode.season, []);
+      groups.get(episode.season).push(episode);
+    }
+    const seasons = [...groups.keys()].sort((a,b) => (a || Infinity) - (b || Infinity));
+    return `<div class="page">
+      <button class="btn ghost sm" data-act="back">← Search results</button>
+      <div class="hero"><div class="hero-inner">
+        <div class="hero-poster">${show.poster ? `<img src="${esc(show.poster)}" alt="">` : ''}</div>
+        <div class="hero-text"><h1>${esc(show.name)}</h1>
+          <div class="meta">${esc(['Animation', show.year, show.channel].filter(Boolean).join(' · '))}</div>
+        <div class="search-playback-label">${show.official ? 'Official site link' : 'Episode guide'}</div>
+          <p class="overview">${esc(show.synopsis)}</p>
+          <div class="row gap">
+            ${library.length === 1 ? `<button class="btn primary" data-act="series" data-id="${esc(library[0].Id)}">Watch in Jellyfin</button>` : ''}
+            ${show.official ? `<button class="btn ${library.length === 1 ? 'ghost' : 'primary'}" data-act="link" data-url="${esc(show.official)}">${esc(show.channel ? 'Open ' + show.channel : 'Open official site')}</button>` : '<span class="muted">No official watch link listed.</span>'}
+          </div>
+        </div>
+      </div></div>
+      <h2>Episodes</h2>
+      ${show.episodes === null ? '<p>Couldn’t load episodes. <button class="btn ghost sm" data-act="retry">Try again</button></p>' : ''}
+      ${show.episodes?.length === 0 ? '<p>No episodes listed yet.</p>' : ''}
+      ${seasons.map((season,index) => `<details class="side-card" ${index === 0 ? 'open' : ''}>
+        <summary>${season ? 'Season ' + season : 'Specials'}</summary>
+        <div class="ep-list">${groups.get(season).map(episode => `<article class="ep">
+          <div class="thumb">${episode.image ? `<img src="${esc(episode.image)}" loading="lazy" alt="">` : ''}</div>
+          <div class="ep-info"><div class="ep-num">${esc([season && episode.number ? 'Episode ' + episode.number : '', episode.date].filter(Boolean).join(' · '))}</div>
+          <div class="ep-title">${esc(episode.name)}</div><div class="ep-overview">${esc(episode.summary)}</div></div>
+        </article>`).join('')}</div>
+      </details>`).join('')}
+    </div>`;
+  },
+
   async media({ id }) {
     const x = App.traktCache?.[id];
     if (!x) return '<div class="page"><div class="empty">That title isn’t loaded anymore. Try searching for it.</div></div>';
@@ -4254,19 +4351,19 @@ const Views = {
     const [a, requested, entryState, al]=values;
     App.remoteEpisodeSnapshot={id,range,values};
     const {entry,error:entryError}=entryState;
-    App.showCtx = { id: null, n: 1, match: { id: a.id, title: a.title, catalogKitsuId:/^[1-9][0-9]*$/.test(String(a.id))?String(a.id):null,catalogAniListId:al?.id||(String(id).startsWith('al:')?String(id).slice(3):null),catalogYear:a.year||al?.year||null,catalogSynopsis:String(al?.synopsis||a.synopsis||'').slice(0,4000),mediaFormat:al?.format||a.subtype||'', titleAliases:[...new Set([...(a.titles||[]),a.canonical,...(al?.titles||[])].filter(v=>v&&v!==a.title))].slice(0,8), url: a.url, episodes: al?.episodes||a.episodes, movie: String(al?.format||a.subtype||'').toLowerCase() === 'movie' } };
+    const edition = Kitsu.combinedEpisodeEdition(a, al);
+    App.showCtx = { id: null, n: 1, match: { id: a.id, title: a.title, catalogKitsuId:/^[1-9][0-9]*$/.test(String(a.id))?String(a.id):null,catalogAniListId:al?.id||(String(id).startsWith('al:')?String(id).slice(3):null),catalogYear:a.year||al?.year||null,catalogSynopsis:String(al?.synopsis||a.synopsis||'').slice(0,4000),edition, mediaFormat:edition?.format||a.subtype||al?.format||'', titleAliases:[...new Set([...(a.titles||[]),a.canonical,...(al?.titles||[])].filter(v=>v&&v!==a.title))].slice(0,8), url: a.url, episodes: edition?.count||a.episodes||al?.episodes, movie: String(al?.format||a.subtype||'').toLowerCase() === 'movie' } };
     const inLib = App.libIndex?.find(a);
     const remServer = remotePlaybackProvider();
     const audioMode = App.settings.showAudio?.[a.id] || (App.settings.audioLang === 'eng' ? 'dub' : 'sub');
-    const total = al?.episodes || a.episodes || null;
-    // Only list episodes that are out: up to the next airing one when it's still airing.
-    const aired = al?.next ? al.next.episode - 1 : null;
-    // Not out yet (AniList says "not yet released", or episode 1 is the next to air): no episode list at all.
+    const total = edition?.count || a.episodes || al?.episodes || null;
+    // Schedule metadata describes broadcast timing, not source availability.
+    // An exact provider listing can arrive before the catalog's scheduled date.
     const notOut = /not.?yet|upcoming|unreleased|tba/i.test(String(al?.status || a.status || '')) || al?.next?.episode === 1;
     const episodeRequest={provider:remServer,title:a.title,catalogKitsuId:App.showCtx.match.catalogKitsuId,catalogAniListId:App.showCtx.match.catalogAniListId,catalogYear:App.showCtx.match.catalogYear,catalogSynopsis:App.showCtx.match.catalogSynopsis,mediaFormat:App.showCtx.match.mediaFormat,titleAliases:App.showCtx.match.titleAliases,seasonNumber:seasonNumberIn(a.title)||1,episodeCount:Number(total)||null,audio:audioMode};
-    const availability=notOut?{status:'ready',episodes:[]}:RemoteEpisodes.peek(episodeRequest);
+    const availability=RemoteEpisodes.peek(episodeRequest);
     App.remoteEpisodeRequest=episodeRequest;
-    const available=notOut?[]:(availability?.episodes||[]).filter(n=>aired==null||n<=aired);
+    const available=availability?.episodes||[];
     const epCount=available.length?Math.max(...available):0;
     const watchedEps = Number(entry?.progress) || 0;
     const nextEpNum = available.includes(watchedEps+1) ? watchedEps+1 : null;
@@ -4287,7 +4384,7 @@ const Views = {
     const thumbFallback = al?.banner || a.coverHd || a.cover || poster || ''; // when an episode has no still of its own
     App.showAl = al; // animeAfter() also uses AniList's streaming episodes
     // Episode names and thumbnails start downloading now; animeAfter() fills them in (same cached request).
-    if(epCount)Kitsu.episodes(a.id, lastEp - firstEp + 1, firstEp - 1).catch(() => []);
+    if(epCount)Kitsu.editionEpisodes(a.id, lastEp - firstEp + 1, firstEp - 1, edition).catch(() => []);
     const synopsis = TitleSynopsis.choose(a.synopsis, al?.synopsis);
     const statusText = al?.status || a.status || '';
     const genres = (al?.genres?.length ? al.genres : a.genres || []).slice(0, 8);
@@ -4380,7 +4477,7 @@ const Views = {
         </aside>
         <section class="detail-main">
           ${titleSections(tab,'animeTab')}
-          ${tab === 'episodes' ? (notOut ? comingSoon : `${actionBar}${renderServerErrorBanner()}${epCount?epSortLink()+rangeChips+'<div class="ep-list">'+epRows+'</div>':episodeEmpty}`)
+          ${tab === 'episodes' ? (notOut && availability?.status==='ready' && !epCount ? comingSoon : `${actionBar}${renderServerErrorBanner()}${epCount?epSortLink()+rangeChips+'<div class="ep-list">'+epRows+'</div>':episodeEmpty}`)
             : `<div id="show-social" class="social-box"><div class="social-sk">${commentSkeleton(4)}</div></div>`}
         </section>
       </div>`;
@@ -4400,16 +4497,13 @@ const Views = {
     if (!rows.length) return;
     if(typeof FillerEpisodes!=='undefined')FillerEpisodes.mount({id,al:App.showAl,kitsuTotal:App.remoteEpisodeSnapshot?.values?.[0]?.episodes,total:App.showCtx?.match?.episodes,status:App.remoteEpisodeSnapshot?.values?.[0]?.status,title:App.showCtx?.match?.title,aliases:App.showCtx?.match?.titleAliases},rid).catch(()=>{});
     const from = Math.min(...rows.map((r) => Number(r.dataset.num))) - 1;
-    let eps=[],zip=null,settled=0;
+    const count = Math.max(...rows.map(row => Number(row.dataset.num))) - from;
+    const edition = App.showCtx?.match?.edition;
+    const readEpisodes = (length, offset) => edition ? Kitsu.editionEpisodes(id, length, offset, edition) : Kitsu.episodes(id, length, offset);
+    let eps=[],zip=null,settled=0,kitsuSettled=false;
     const apply=()=>{if(App.stale(rid))return;
     const byNum = new Map(eps.map((e) => [e.number, e]));
-    // An episode with an air date still ahead isn't out: take it off the list (clicking it would open an empty player).
-    const now = Date.now();
-    for (const row of [...rows]) {
-      if(!row.isConnected)continue;
-      const n = Number(row.dataset.num), air = Date.parse(zip?.episodes?.[n]?.airDate || byNum.get(n)?.airdate || '');
-      if (air > now + 3600000) { row.remove(); rows.splice(rows.indexOf(row), 1); }
-    }
+    // The provider listing establishes availability; catalog air dates are display metadata.
     for (const row of rows) {
       if(!row.isConnected)continue;
       const n = Number(row.dataset.num), z = zip?.episodes?.[n], st = App.showAl?.streams?.[n];
@@ -4425,11 +4519,16 @@ const Views = {
     }
     };
     apply();
+    const metadata=readEpisodes(count,from).then(value=>{kitsuSettled=true;eps=value;}).finally(()=>{kitsuSettled=true;settled++;apply();});
+    // The page cache shares these reads with the full range and its initial warmup.
+    // Visible early episodes need not wait for a slower later metadata page.
+    const previewFrom=from+Math.floor((Number(rows[0].dataset.num)-1-from)/20)*20;
+    const firstPage=count>20?readEpisodes(Math.min(20,from+count-previewFrom),previewFrom).then(value=>{if(!kitsuSettled){eps=value;apply();}}):null;
     await Promise.allSettled([
-      Kitsu.episodes(id,Math.max(...rows.map(r=>Number(r.dataset.num)))-from,from).then(value=>{eps=value;}).finally(()=>{settled++;apply();}),
+      metadata,firstPage,
       AniZip.episodeMapping(id,App.showAl?.id).then(value=>{zip=value;}).finally(()=>{settled++;apply();})
     ]);
-    if((!zip||!eps.length)&&!App.stale(rid))retryEpisodeMetadata(rows,rid,async()=>{await Promise.allSettled([!zip?AniZip.episodeMapping(id,App.showAl?.id).then(value=>{zip=value;}):null,!eps.length?Kitsu.episodes(id,Math.max(...rows.map(r=>Number(r.dataset.num)))-from,from).then(value=>{eps=value;}):null]);apply();});
+    if((!zip||!eps.length||eps.partial)&&!App.stale(rid))retryEpisodeMetadata(rows,rid,async()=>{await Promise.allSettled([!zip?AniZip.episodeMapping(id,App.showAl?.id).then(value=>{zip=value;}):null,(!eps.length||eps.partial)?readEpisodes(Math.max(...rows.map(r=>Number(r.dataset.num)))-from,from).then(value=>{eps=value;}):null]);apply();});
   },
 
   async schedule() {
@@ -4703,7 +4802,7 @@ const Views = {
     if (!Tracker.loggedIn()) return;
     const box = $('#ml-items'), more = $('#ml-more');
     const view = App.settings.myListView || 'list';
-    let loaded = [], total = 0, loading = false, selecting = false;
+    let loaded = [], total = 0, loading = false, loadTask=null, selecting = false;
     const selected = new Set();
     const label = (e) => (e.reconsuming ? 'Rewatching' : STATUS_LABELS[e.status] || e.status);
     const prog = (e) => `EP ${e.progress} / ${e.anime.episodes || '?'}`;
@@ -4758,7 +4857,7 @@ const Views = {
       box.innerHTML = list.length ? list.map(view === 'grid' ? card : row).join('')
         : `<div class="empty" style="grid-column:1/-1">${q ? 'Nothing matches that search.' : 'Nothing here yet.'}</div>`;
       more.innerHTML = loaded.length < total ? `<button class="btn" id="ml-load">Load more (${total - loaded.length} left)</button>` : '';
-      if ($('#ml-load')) $('#ml-load').onclick = load;
+      if ($('#ml-load')) $('#ml-load').onclick = () => load();
       $('.mylist').classList.toggle('selecting', selecting);
     };
     const syncBar = () => {
@@ -4767,11 +4866,15 @@ const Views = {
       $('#sb-move').disabled = $('#sb-remove').disabled = !selected.size;
       box.querySelectorAll('[data-aid]').forEach((el) => el.classList.toggle('sel', selected.has(el.dataset.aid)));
     };
-    const load = async () => {
-      if (loading) return; loading = true;
+    const load = (fillOnly=false) => {
+      if (loading) return loadTask; loading = true;
+      loadTask=(async()=>{
       if ($('#ml-load')) $('#ml-load').textContent = 'Loading…';
       try {
-        const r = await Tracker.list(tab, loaded.length, 40, sort);
+        const target=myListBatchTarget(box,view,loaded.length,fillOnly);
+        let reads=0;
+        do{
+        const r = await Tracker.list(tab, loaded.length, Math.min(80,Math.max(1,target-loaded.length)), sort);
         if (App.stale(rid)) return;
         loaded = loaded.concat(r.entries); total = r.total;
         if (r.statusCounts) {
@@ -4783,12 +4886,15 @@ const Views = {
           const el = document.querySelector(`[data-count="${tab || 'all'}"]`); if (el) el.textContent = ` · ${total}`;
           $('#ml-total').textContent = `${total} title${total === 1 ? '' : 's'}`;
         }
-      } catch (e) { box.innerHTML = `<div class="empty" style="grid-column:1/-1">Couldn't load your ${Tracker.name} list: ${esc(e.message)}</div>`; loading = false; return; }
-      loading = false;
+        if(!r.entries.length)break;
+        }while(++reads<4&&loaded.length<total&&loaded.length<target);
+      } catch (e) { if(App.stale(rid))return;if(loaded.length){draw();syncBar();toast(`Couldn't load more titles: ${e.message}`,'bad');}else box.innerHTML = `<div class="empty" style="grid-column:1/-1">Couldn't load your ${Tracker.name} list: ${esc(e.message)}</div>`;return; }
       draw(); syncBar();
+      })().finally(()=>{loading=false;loadTask=null;});
+      return loadTask;
     };
     // --- header tools
-    $('#ml-filter').oninput = async () => { draw(); syncBar(); while ($('#ml-filter')?.value && loaded.length < total && !App.stale(rid)) await load(); };
+    $('#ml-filter').oninput = async () => { draw(); syncBar(); while ($('#ml-filter')?.value && loaded.length < total && !App.stale(rid)){const before=loaded.length;await load();if(loaded.length===before)break;} };
     $('#ml-sort-btn').onclick = (e) => { e.stopPropagation(); $('#ml-sort-menu').hidden = !$('#ml-sort-menu').hidden; };
     $('#ml-sort-menu').onclick = (e) => { const b = e.target.closest('[data-sort]'); if (b) App.nav('mylist', { tab, sort: b.dataset.sort }, false); };
     $('#ml-view').onclick = async () => { App.settings.myListView = view === 'grid' ? 'list' : 'grid'; await App.saveSettings(); App.nav('mylist', { tab, sort }, false); };
@@ -4856,6 +4962,10 @@ const Views = {
     Tracker.list('', 0, 500).then((r) => { if (!App.stale(rid) && $('#ml-stats')) $('#ml-stats').innerHTML = listStats(r.entries || []); })
       .catch(() => { if ($('#ml-stats')) $('#ml-stats').hidden = true; });
     await load();
+    if(view==='grid'&&!App.stale(rid)&&typeof ResizeObserver!=='undefined'){
+      const observer=new ResizeObserver(()=>{if(App.stale(rid)||!box.isConnected){observer.disconnect();return;}if(!loading&&loaded.length&&loaded.length<total&&!$('#ml-filter')?.value&&myListBatchTarget(box,view,loaded.length,true)>loaded.length)load(true);});
+      App.myListResize=observer;observer.observe(box);
+    }
   },
 
   async browse({ src = 'anime' }) {
@@ -4982,23 +5092,49 @@ const Views = {
         <span class="chip-sep"></span>
         ${chip('sort', 'Sort · Best match', [['', 'Sort · Best match'], ['rating', 'Sort · Rating'], ['new', 'Sort · Newest'], ['old', 'Sort · Oldest'], ['az', 'Sort · A–Z']])}
       </div>
-      <div class="grid" id="s-grid">${posterSkeleton(12)}</div>
+      <section class="search-result-section" aria-label="Search results">
+        <div class="grid" id="s-grid">${posterSkeleton(12)}</div>
+      </section>
+      <section class="search-result-section" id="s-animation-exact" hidden></section>
     </div>`;
   },
   async searchAfter({ q }, rid) {
     q = (q || '').trim();
     if (q.length < 2) return;
     const f = (App.params.f ||= {});delete f.inLibrary;
+    const animationMatches = AnimationCatalog.prefixSearch(q).catch(() => []);
     // Gather results: Kitsu (anime), Trakt (movies & TV), plus matching items already in your library.
     let anime = [], tv = [], catalogError=null;
+    const queryKey = norm(q);
+    const searchAnime = rows => rows.filter(entry => {
+      if (App.settings.hideNsfw === false || !isNsfw(entry)) return true;
+      return !!queryKey && [entry.title, ...(entry.titles || [])].some(title => {
+          const words = String(title || '').match(/[\p{L}\p{N}]+/gu) || [];
+          return words.some((_, index) => norm(words.slice(0, index + 1).join(' ')) === queryKey);
+        })
+        && /^(?:G|PG|PG-13)$/i.test(entry.ageRatingCode || entry.ageRating || '') && !entry.nsfw
+        && !(entry.genres || []).some(genre => /hentai/i.test(genre));
+    }).sort((a, b) => Number(norm(b.title) === queryKey) - Number(norm(a.title) === queryKey));
     await Promise.all([
-      Kitsu.searchWithGenres(q, 20).then((r) => { anime = sfw(r); }).catch(() => Kitsu.search(q, 20).then((r) => { anime = sfw(r); }).catch(error => {catalogError=error;})),
+      Kitsu.searchWithGenres(q, 20).then((r) => { anime = searchAnime(r); }).catch(() => Kitsu.search(q, 20).then((r) => { anime = searchAnime(r); }).catch(error => {catalogError=error;})),
       Trakt.search(q, 20).then((r) => { tv = r.filter((x) => !x.genres.includes('anime')); }).catch(() => {}),
     ]);
+    animationMatches.then(results => {
+      if (App.stale(rid)) return;
+      const shows = AnimationCatalog.withoutAnimeDuplicates(results, anime);
+      if (!shows.length) return;
+      const section = $('#s-animation-exact');
+      if (!section) return;
+      section.innerHTML = `<h2>Related animation</h2><p class="search-guide-description">Episode guides and official links. Playback may be available through Jellyfin if the title is in your library.</p><div class="grid">${shows.map(show => `<button class="card" data-act="animationTitle" data-id="${show.id}">
+        <div class="poster">${show.poster ? `<img src="${esc(show.poster)}" loading="lazy" alt="">` : '<div class="ph">◆</div>'}</div>
+        <div class="card-title">${esc(show.name)}</div><div class="card-sub">${esc(['Animation', show.year, show.channel].filter(Boolean).join(' · '))}</div>
+        <div class="search-playback-label">${show.official ? 'Official site link' : 'Episode guide'}</div>
+      </button>`).join('')}</div>`;
+      section.hidden = false;
+    }).catch(() => {});
     if (App.stale(rid)) return;
     if(catalogError&&!anime.length){$('#s-grid').innerHTML=`<div class="empty"><b>Couldn’t verify anime results</b><p>${esc(catalogError.message||'The anime catalog is temporarily unavailable.')}</p><button class="btn ghost" data-act="retry">Try again</button></div>`;return;}
     App.traktCache = { ...(App.traktCache || {}), ...Object.fromEntries(tv.map((x) => [x.id, x])) };
-    const reqs = new Set((await Requests.list()).map((r) => r.kitsuId));
     const statusOf = (s) => (/current|returning|production/.test(s || '') ? 'airing' : /finished|ended|canceled|released/.test(s || '') ? 'finished' : /upcoming|unreleased|tba|planned|rumored|post production/.test(s || '') ? 'upcoming' : '');
     const cap = (g) => String(g).replace(/(^|[\s-])\w/g, (c) => c.toUpperCase()).replace(/-/g, ' ');
     const items = [];
@@ -5006,12 +5142,12 @@ const Views = {
     anime.forEach((a, i) => {
       const lib = App.libIndex?.find(a);
       if (lib) seenLib.add(lib.Id);
-      items.push({ key: a.id, kind: 'anime', subtype: a.subtype, title: a.title, year: Number(a.year) || 0, rating: a.rating, poster: a.poster, genres: (a.genres || []).map(cap), status: statusOf(a.status), lib, requested: reqs.has(a.id), order: i * 2, open: lib ? ['series', lib.Id, App.librarySeason(lib, a)] : ['anime', a.id], titles: a.titles });
+      items.push({ key: a.id, kind: 'anime', subtype: a.subtype, title: a.title, year: Number(a.year) || 0, rating: a.rating, poster: a.poster, genres: (a.genres || []).map(cap), status: statusOf(a.status), lib, order: i * 2, open: lib ? ['series', lib.Id, App.librarySeason(lib, a)] : ['anime', a.id], titles: a.titles });
     });
     tv.forEach((x, i) => {
       const lib = App.findByIds(x.ids, x.title, x.year, x.kind);
       if (lib) seenLib.add(lib.Id);
-      items.push({ key: x.id, kind: x.kind, title: x.title, year: Number(x.year) || 0, rating: x.rating, poster: x.poster, genres: (x.genres || []).map(cap), status: statusOf(x.status || ''), lib, requested: reqs.has(x.id), order: i * 2 + 1, open: lib ? ['series', lib.Id] : ['media', x.id] });
+      items.push({ key: x.id, kind: x.kind, title: x.title, year: Number(x.year) || 0, rating: x.rating, poster: x.poster, genres: (x.genres || []).map(cap), status: statusOf(x.status || ''), lib, order: i * 2 + 1, open: lib ? ['series', lib.Id] : ['media', x.id] });
     });
     const nq = norm(q);
 
@@ -5037,13 +5173,16 @@ const Views = {
       else if (f.sort === 'az') list.sort((a, b) => a.title.localeCompare(b.title));
       else list.sort((a, b) => a.order - b.order);
       $('#s-count').textContent = `${list.length} result${list.length === 1 ? '' : 's'}`;
-      $('#s-grid').innerHTML = list.length ? list.map((x) => `<button class="card" data-act="${x.open[0]}" data-id="${esc(x.open[1])}" ${x.open[2] != null ? `data-season="${esc(x.open[2])}"` : ''} ${x.titles ? `data-titles="${esc(JSON.stringify(x.titles))}"` : ''}>
+      $('#s-grid').innerHTML = list.length ? list.map((x) => {
+        const card = `<button class="card" data-act="${x.open[0]}" data-id="${esc(x.open[1])}" ${x.open[2] != null ? `data-season="${esc(x.open[2])}"` : ''} ${x.titles ? `data-titles="${esc(JSON.stringify(x.titles))}"` : ''}>
           <div class="poster">${x.poster ? `<img loading="lazy" decoding="async" src="${esc(x.poster)}" alt="">` : `<div class="ph">${x.kind === 'movie' ? '🎬' : x.kind === 'show' ? '▦' : '◆'}</div>`}
-            ${x.lib ? '<span class="badge in">In library</span>' : x.requested ? '<span class="badge req">Requested</span>' : ''}
+            ${x.lib ? '<span class="badge in">In library</span>' : ''}
             ${x.rating ? `<span class="badge right rating">★ ${x.rating}%</span>` : x.kind === 'anime' ? `<span class="badge right rating" data-rate="${esc(x.key)}" hidden></span>` : ''}</div>
           <div class="card-title">${esc(x.title)}</div>
           <div class="card-sub">${esc([x.kind === 'anime' ? 'Anime' : x.kind === 'movie' ? 'Movie' : 'TV show', x.year || ''].filter(Boolean).join(' · '))}</div>
-        </button>`).join('') : '<div class="empty" style="grid-column:1/-1">Nothing matches these filters.</div>';
+        </button>`;
+        return card;
+      }).join('') : '<div class="empty" style="grid-column:1/-1">Nothing matches these filters.</div>';
     };
     const chips = $('#s-chips');
     chips.onclick = (e) => {
@@ -5064,31 +5203,33 @@ const Views = {
 
   async requests() {
     if (!Requests.enabled()) return `<div class="page"><h1>Library requests</h1><div class="empty">Requests are available when a Jellyfin library is connected.</div></div>`;
+    if (!App.libraryLoadedAt || Date.now() - App.libraryLoadedAt > 120000) await App.refreshLibrary();
     const list = await Requests.list();
     const hook = await Requests.webhook();
     let html = `<div class="page"><div class="page-head"><h1>Requests</h1><span class="muted">Things you've asked to have added</span></div>`;
     if (!hook) html += `<div class="track-box"><div class="grow"><b>Requests aren't connected yet.</b><div class="small muted">The server owner needs to add a Discord webhook in Settings.</div></div><button class="btn sm" data-act="goSettings">Settings</button></div>`;
     if (!list.length) return html + '<div class="empty">No requests yet. Search for something and hit “Request”.</div></div>';
     const rows = list.map((r) => ({ r, lib: App.requestHit(r) }));
-    for (const { r, lib } of rows) if (lib && !r.addedAt) { Requests.markAdded(r.kitsuId); r.addedAt = Date.now(); }
+    for (const { r, lib } of rows) if (lib && !r.addedAt) { await Requests.markAdded(r.kitsuId); r.addedAt = Date.now(); }
     const card = ({ r, lib }) => `<div class="result">
         ${r.poster ? `<img src="${esc(r.poster)}" alt="">` : '<div class="ph">◆</div>'}
         <div><h3>${esc(r.title)}</h3><div class="small muted">${esc(r.kind === 'movie' ? 'Movie' : r.kind === 'show' ? 'TV show' : 'Anime')}${r.year ? ` · ${esc(r.year)}` : ''} · requested ${esc(new Date(r.at).toLocaleDateString())}${r.note ? ` · “${esc(r.note)}”` : ''}</div>
-          ${lib ? `<div class="watched" style="margin-top:8px">✓ Added ${esc(new Date(r.addedAt).toLocaleDateString())} · clears from this list after 14 days</div>` : '<div class="small muted" style="margin-top:8px">Waiting to be added</div>'}</div>
+          ${lib ? `<div class="watched" style="margin-top:8px">✓ Added ${esc(new Date(r.addedAt).toLocaleDateString())} · clears from this list after 14 days</div>` : r.addedAt ? '<div class="small muted" style="margin-top:8px">Previously added</div>' : '<div class="small muted" style="margin-top:8px">Waiting to be added</div>'}</div>
         <div class="result-actions">
           ${lib ? `<button class="btn primary" data-act="series" data-id="${esc(lib.Id)}">▶ Watch</button>` : ''}
           <button class="btn ghost" data-act="link" data-url="${esc(r.url)}">${r.kind && r.kind !== 'anime' ? 'Trakt' : 'Kitsu'} ↗</button>
-          <button class="btn ghost" data-act="unrequest" data-id="${esc(r.kitsuId)}">${lib ? 'Dismiss' : 'Cancel'}</button>
+          <button class="btn ghost" data-act="unrequest" data-id="${esc(r.kitsuId)}">${r.addedAt ? 'Dismiss' : 'Cancel'}</button>
         </div></div>`;
-    const waiting = rows.filter((x) => !x.lib), added = rows.filter((x) => x.lib);
-    if (added.length) html += `<h2>Added to the library</h2><div class="results">${added.map(card).join('')}</div>`;
+    const waiting = rows.filter(({ r }) => !r.addedAt), added = rows.filter(({ r }) => r.addedAt);
     if (waiting.length) html += `<h2>Waiting</h2><div class="results">${waiting.map(card).join('')}</div>`;
+    if (added.length) html += `<h2>Added to the library</h2><div class="results">${added.map(card).join('')}</div>`;
     return html + '</div>';
   },
 
   // The profile page (yours and AniDeck friends') lives in watcher.js.
 
   async settings() {
+    if (Jellyfin.connected() && !App.libraryLoadedAt) await App.refreshLibrary();
     const s = App.settings;
     const cfg = await window.native.config();
     const hook = (await window.native.get('requestWebhook')) || '';
@@ -5111,7 +5252,7 @@ const Views = {
         <div class="row gap"><input type="url" id="lan" aria-label="Jellyfin home network address" placeholder="http://192.168.x.x:8096" value=""><button class="btn" id="lan-save">Save Jellyfin address</button></div>` : ''}</div>
 
       <div class="set-card"><h3>Appearance</h3>
-        <div class="set-row"><div><div>Saved artwork</div><div class="desc">Keep recent logos and artwork details for quicker browsing. Refreshed weekly.</div></div><button class="btn ghost sm" id="clear-title-artwork">Clear saved artwork</button></div>
+        <div class="set-row"><div><div>Saved artwork</div><div class="desc">Keep recent logos and Spotlight artwork ready between visits. Clear them here anytime.</div></div><button class="btn ghost sm" id="clear-title-artwork">Clear saved artwork</button></div>
         <div class="set-row"><div><div>Use AniList artwork</div><div class="desc">Anime in your library show AniList’s covers and banners instead of Jellyfin’s.</div></div>${sw('alArt')}</div>
         <div class="set-row"><div><div>Accent color</div><div class="desc">Used for highlights, buttons and progress bars.</div></div>
           <div class="swatches">${Object.entries(ACCENTS).map(([k, [l, rgb]]) => `<button class="swatch ${(s.accent || 'lavender') === k ? 'on' : ''}" data-accent="${k}" title="${l}" style="--c:rgb(${rgb})"></button>`).join('')}</div></div>
@@ -5145,11 +5286,11 @@ const Views = {
         <div class="set-row"><div><div>Section style</div><div class="desc">Spotlight and Trending run edge to edge and fade into the page, or sit in framed cards.</div></div>
           <select data-set="homeStyle">${opt([['bleed', 'Edge to edge'], ['card', 'Framed']], s.homeStyle || 'bleed')}</select></div>
         <div class="set-row"><div><div>Spotlight speed</div><div class="desc">How long each Spotlight slide stays before the next one.</div></div>
-          <select data-set="spotlightMs">${opt([[3000, 'Quick (3 s)'], [4800, 'Normal (4.8 s)'], [7200, 'Relaxed (7.2 s)']], spotlightDuration(s.spotlightMs))}</select></div>
+          <select data-set="spotlightMs">${opt([[5000, 'Quick (5 s)'], [8000, 'Normal (8 s)'], [12000, 'Relaxed (12 s)']], spotlightDuration(s.spotlightMs))}</select></div>
         <div class="set-row"><div><div>Trending chart</div><div class="desc">How many shows the Trending chart ranks.</div></div>
           <select data-set="trendingCount">${opt([[5, 'Top 5'], [9, 'Top 9']], s.trendingCount === 5 ? 5 : 9)}</select></div>
         <div class="set-row"><div><div>Hover previews</div><div class="desc">Expanded quick looks for compact titles. Poster cards show their story directly on hover.</div></div>${sw('hoverPreview')}</div>
-        <div class="set-row"><div><div>Hide NSFW shows</div><div class="desc">Keeps ecchi and adult titles out of home, browse and search.</div></div>${sw('hideNsfw')}</div>
+        <div class="set-row"><div><div>Hide NSFW shows</div><div class="desc">Filters adult and ecchi titles. A title search can show matching general-audience series.</div></div>${sw('hideNsfw')}</div>
       </div>
 
       <div class="set-card"><h3>TV</h3>
@@ -5162,9 +5303,8 @@ const Views = {
       </div>
 
       ${Jellyfin.connected() ? `<div class="set-card"><h3>Libraries</h3>
-        <div class="desc">Choose which libraries are anime. Only anime gets Kitsu tracking. “Auto” checks each show’s genres for Anime.</div>
         ${App.libraries.map((l) => `<div class="set-row"><div><div>${esc(l.Name)}</div><div class="desc">${esc((App.items[l.Id] || []).length)} items · ${esc(l.CollectionType || 'mixed')}</div></div>
-          <select data-libmode="${esc(l.Id)}">${opt([['anime', 'Anime'], ['none', 'Not anime'], ['auto', 'Auto-detect']], App.libraryMode(l))}</select></div>`).join('') || '<div class="desc">No libraries found.</div>'}
+          <select data-libmode="${esc(l.Id)}">${opt([['anime', 'Anime'], ['none', 'Not anime'], ['auto', 'Auto-detect']], App.libraryMode(l))}</select></div>`).join('') || '<div class="set-row"><div class="desc">' + (App.libraryLoadedAt ? 'No video libraries are available to this Jellyfin account.' : 'Could not load your Jellyfin libraries.') + '</div><button class="btn sm" data-act="retryJellyfinLibraries">Retry</button></div>'}
       </div>` : ''}
 
       <div class="set-card"><h3>Playback</h3>
@@ -5198,6 +5338,7 @@ const Views = {
         <button class="about-row" id="upd-check">${icon('refresh')}<div class="grow"><b>Check for releases</b><div class="desc" id="upd-status">${esc(updateText(App.update))}</div></div>${icon('chev')}</button>
         <button class="about-row" id="upd-release" ${App.update.state==='available'?'':'hidden'}>${icon('external')}<div class="grow"><b>View release${App.update.version?' v'+esc(App.update.version):''}</b><div class="desc">Read what’s changed and choose a download on GitHub</div></div>${icon('chev')}</button>
         <button class="about-row" id="wn-open">${icon('spark')}<div class="grow"><b>What’s new</b><div class="desc">Changes in version ${esc(version)}</div></div>${icon('chev')}</button>
+        <button class="about-row" data-act="link" data-url="https://www.tvmaze.com/">${icon('external')}<div class="grow"><b>TVmaze</b><div class="desc">Animation catalog data</div></div>${icon('external')}</button>
         <button class="about-row" data-act="systemChecks">${icon('checkCircle')}<div class="grow"><b>System checks</b><div class="desc">Check saving, catalogs and account connections. Copy a report if something needs attention.</div></div>${icon('chev')}</button>
         <button class="about-row support-row" data-act="link" data-url="${esc(koFiUrl)}" ${koFiUrl ? '' : 'disabled'}>${icon('heart')}<div class="grow"><b>Support AniDeck on Ko-fi</b><div class="desc">${koFiUrl ? 'Help keep AniDeck growing. Thank you for your support.' : 'Support link coming soon'}</div></div>${icon('external')}</button>
         <button class="about-row" data-act="link" data-url="${GITHUB_URL}">${icon('code')}<div class="grow"><b>GitHub</b><div class="desc">${GITHUB_URL.replace('https://', '')}</div></div>${icon('external')}</button>
@@ -5224,7 +5365,7 @@ const Views = {
     const appearance=cards.findIndex(card=>card.querySelector('h3')?.textContent==='Appearance');
     const requested=App.params.section;const selected=typeof requested==='string'?cards.findIndex(card=>card.querySelector('h3')?.textContent===requested):requested;
     show(Number.isInteger(selected)&&selected>=0&&selected<cards.length?selected:Math.max(0,appearance));
-    const clearArtwork=$('#clear-title-artwork');if(clearArtwork)clearArtwork.onclick=async()=>{clearArtwork.disabled=true;try{if(!(await Promise.all([TitleArtwork.clear(),ArtworkImages.clear()])).every(Boolean))throw Error('Artwork storage is unavailable. Try again.');titleLogoCache.clear();logoCache.clear();if(typeof SpotlightArt!=='undefined')SpotlightArt.clear();toast('Saved artwork cleared');}catch(error){toast(error.message,'bad');}finally{if(clearArtwork.isConnected)clearArtwork.disabled=false;}};
+    const clearArtwork=$('#clear-title-artwork');if(clearArtwork)clearArtwork.onclick=async()=>{clearArtwork.disabled=true;try{if(!(await Promise.all([TitleArtwork.clear(),ArtworkImages.clear(),typeof SpotlightSelections!=='undefined'?SpotlightSelections.clear():Promise.resolve(true)])).every(Boolean))throw Error('Artwork storage is unavailable. Try again.');titleLogoCache.clear();logoCache.clear();if(typeof SpotlightArt!=='undefined')SpotlightArt.clear();toast('Saved artwork cleared');}catch(error){toast(error.message,'bad');}finally{if(clearArtwork.isConnected)clearArtwork.disabled=false;}};
     bindSettingInputs();
     applySubStyle($('#sub-preview'));
     if(typeof SubtitleFont!=='undefined')SubtitleFont.bind();
@@ -5301,28 +5442,38 @@ document.addEventListener('error', (e) => { if (e.target?.tagName === 'IMG') e.t
 
 window.addEventListener('DOMContentLoaded', () => Promise.resolve().then(()=>App.boot()).catch(startupFailed));
 
-// Dock: rises from the bottom edge; reveal on edge dwell or deliberate keyboard navigation; pointer input owns dismissal.
+// Reveal before focusing; transformed off-screen dock controls must not scroll the page.
+function focusDockSearch() {
+  const input=document.getElementById('tb-q');
+  if(!input)return;
+  document.querySelector('#shell .topbar')?.classList.add('auto-reveal');
+  input.focus({preventScroll:true});
+  input.select();
+}
+
+// Dock: rises from the bottom edge; active search survives incidental pointer movement.
 (() => {
   const ZONE=64,DWELL=140;
   let revealTimer=null,armed=true,keyboard=false;
   const bar=()=>document.querySelector('#shell .topbar');
   const cancel=()=>{clearTimeout(revealTimer);revealTimer=null;};
+  const searching=()=>document.activeElement?.id==='tb-q'&&bar()?.classList.contains('auto-reveal');
   const hide=()=>{cancel();const el=bar();if(!el)return;el.classList.remove('auto-reveal');if(el.contains(document.activeElement))document.activeElement.blur();for(const id of ['nav','tb-suggest','notif-panel']){const menu=document.getElementById(id);if(menu)menu.hidden=true;}document.getElementById('nav-current')?.setAttribute('aria-expanded','false');};
   const allowed=()=>{const shell=document.getElementById('shell'),player=document.getElementById('player'),modal=document.getElementById('modal');return shell&&!shell.hidden&&(!player||player.hidden)&&(!modal||modal.hidden)&&!document.getElementById('entry-pop');};
   const reveal=()=>{cancel();if(allowed())bar()?.classList.add('auto-reveal');};
   const near=event=>{const el=bar(),r=el?.getBoundingClientRect?.();const height=document.documentElement?.clientHeight||window.innerHeight;
     const bottom=height-event.clientY;return bottom>=0&&bottom<=ZONE&&(!r||(event.clientX>=r.left-16&&event.clientX<=r.right+16));};
-  const move=event=>{if(event.pointerType==='touch')return;keyboard=false;const el=bar();if(!el)return;if(!allowed()){hide();return;}
+  const move=event=>{if(event.pointerType==='touch')return;keyboard=false;const el=bar();if(!el)return;if(!allowed()){hide();return;}if(searching()){cancel();return;}
     const inside=near(event)||el.contains(event.target);if(!inside){armed=true;hide();return;}
     if(!el.classList.contains('auto-reveal')&&armed&&!revealTimer)revealTimer=setTimeout(()=>{revealTimer=null;armed=false;reveal();},DWELL);
   };
   document.addEventListener('pointermove',move,{passive:true});
   document.addEventListener('pointerdown',event=>{keyboard=false;if(!near(event)&&!bar()?.contains(event.target))hide();},{passive:true});
   const leave=()=>{keyboard=false;armed=true;hide();};
-  document.addEventListener('pointerleave',leave);
-  document.addEventListener('pointerout',event=>{if(!event.relatedTarget)leave();});
+  document.addEventListener('pointerleave',()=>{if(!searching())leave();});
+  document.addEventListener('pointerout',event=>{if(!event.relatedTarget&&!searching())leave();});
   // Scrolling can move a hovered control without another pointermove.
-  document.addEventListener('wheel',event=>{if(!bar()?.contains(event.target))leave();},{passive:true});
+  document.addEventListener('wheel',event=>{if(!bar()?.contains(event.target)&&!searching())leave();},{passive:true});
   document.addEventListener('focusin',event=>{if(keyboard&&bar()?.contains(event.target))reveal();});
   document.addEventListener('focusout',()=>queueMicrotask(()=>{if(keyboard&&!bar()?.contains(document.activeElement))hide();}));
   window.addEventListener('blur',leave);
