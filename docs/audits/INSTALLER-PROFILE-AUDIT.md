@@ -165,7 +165,7 @@ It deletes nothing, migrates nothing and leaves installed preview and release da
 
 ## Handoff
 
-- Agent/task: Claude, follow-up to the installer/profile audit (`AGENT-REVIEW.md`). Coordinator: Codex.
+- Follow-up to the installer/profile audit (`AGENT-REVIEW.md`).
 - Checkout `work/anideck-claude`. Branch `agent/claude-installer-audit`, base `7809185210201ebc480817ec2ba179304459a6a1`.
 - Changed files: `docs/audits/INSTALLER-PROFILE-AUDIT.md` only (untracked). `AGENT-TASK.md` and `AGENT-REVIEW.md` are untouched and untracked.
 - Checks actually run: `git status`/`git log`, then `rg`/`sed`/`grep` reads of the files cited above and of the app-builder-lib 25.1.8 templates in the main checkout. I also listed `%LOCALAPPDATA%\electron-builder\Cache\nsis` while looking for the macro definitions; it does not exist. No tests, builds, installers or app launches.

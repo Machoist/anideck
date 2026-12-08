@@ -5,14 +5,14 @@ No renderer stall was reproduced. This fixture does not support a momentum, para
 Measured command, exit 0:
 
 ```
-node scripts/native-scroll-input-trace.cjs C:\Users\Macho\AppData\Local\Temp\anideck-electron-v33.4.11\electron.exe C:\Users\Macho\Documents\Codex\2026-10-23\files-mentioned-by-the-user-codex\work\anideck-upload C:\Users\Macho\AppData\Local\Temp\anideck-scroll-input-output
+node scripts/native-scroll-input-trace.cjs "<Electron executable>" "<AniDeck checkout>" "<output directory>"
 ```
 
 Syntax check: `node --check scripts/native-scroll-input-trace.cjs`, exit 0. Trace: `C:\Users\Macho\AppData\Local\Temp\anideck-scroll-input-output\trace.json`. Profile retained at `C:\Users\Macho\AppData\Local\Temp\anideck-scroll-input-x0g7Nv\user-data`. Origin `http://127.0.0.1:64161`. No external HTTP. Proxy variables were unset. Seventeen assertions passed.
 
 ## Source and runtime
 
-The harness loads the explicit source root, not this worktree's older renderer. Source root `C:\Users\Macho\Documents\Codex\2026-10-23\files-mentioned-by-the-user-codex\work\anideck-upload`, HEAD `1003adf803576b16b5ba8eab23de4a1f06cce52e` ("Verify development profiles with isolated native launches"). `src` matches renderer `88ec7229595702035fc628ecfc8d46cbbedcf92d`: that commit is an ancestor and `git diff --stat 88ec722 HEAD -- src` was empty, so the loaded title scroll deferral is the `88ec722` renderer. SHA-256 of the loaded files includes `src/title-reads.js` `af53156803e73c6691b820b4eebbca3816038723905a783e5af3be057bfc867e`, `src/smooth-wheel.js` `9be47898470a1ecc54667a201edd4ba4a37e468638a35c96d0ae2ee5f6d3fb68`, and `src/app.js` `1e5482f9afed57ac1cec41829a78c862df2914964150ec3b080137b083917c12`. The loaded `TitleReads.paint` contains both `scrollUntil` gates.
+The harness loads the explicit source root, not this worktree's older renderer. Source root `<AniDeck checkout>`, HEAD `1003adf803576b16b5ba8eab23de4a1f06cce52e` ("Verify development profiles with isolated native launches"). `src` matches renderer `88ec7229595702035fc628ecfc8d46cbbedcf92d`: that commit is an ancestor and `git diff --stat 88ec722 HEAD -- src` was empty, so the loaded title scroll deferral is the `88ec722` renderer. SHA-256 of the loaded files includes `src/title-reads.js` `af53156803e73c6691b820b4eebbca3816038723905a783e5af3be057bfc867e`, `src/smooth-wheel.js` `9be47898470a1ecc54667a201edd4ba4a37e468638a35c96d0ae2ee5f6d3fb68`, and `src/app.js` `1e5482f9afed57ac1cec41829a78c862df2914964150ec3b080137b083917c12`. The loaded `TitleReads.paint` contains both `scrollUntil` gates.
 
 Parent Node v24.22.1, pid 11508. Cold Electron pid 32736. Warm Electron pid 25296. Electron 33.4.11, Chrome 130.0.6723.191, child Node 20.18.3. Zoom 1. The window was a normal `BrowserWindow`, not offscreen, with `backgroundThrottling: false`.
 

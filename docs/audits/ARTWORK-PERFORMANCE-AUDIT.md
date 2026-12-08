@@ -4,7 +4,7 @@ Source review, a baseline two-launch trace, and a post-fix trace after the backd
 
 ## Scope and base
 
-- Checkout: `C:/Users/Macho/Documents/Codex/2026-10-23/files-mentioned-by-the-user-codex/work/anideck-grok`
+- Checkout: a separate AniDeck worktree.
 - Branch: `agent/grok-artwork-audit`
 - Base: `7809185210201ebc480817ec2ba179304459a6a1` (`7809185` Streamline agent context and separate active tasks from history)
 - Working tree: untracked `AGENT-TASK.md`, `AGENT-REVIEW.md`, `docs/audits/`, and `scripts/native-artwork-startup-trace.cjs`. No commit.
