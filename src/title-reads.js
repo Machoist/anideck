@@ -9,7 +9,7 @@ const TitleReads={active:null,budgetMs:160,
   let timer;const deadline=new Promise(resolve=>timer=setTimeout(resolve,this.budgetMs));
   const settle=(index,loader,fallback)=>Promise.resolve().then(loader).catch(()=>fallback).then(value=>{batch.values[index]=value;batch.dirty=true;return value;});
   const core=settle(0,()=>Kitsu.animeFull(id).catch(()=>Kitsu.anime(id)),null);
-  const optional=Promise.all([settle(1,()=>Requests.has(id),false),settle(2,()=>trackingEntryState(id),{entry:null,error:Error('Could not check your saved list.')}),settle(3,()=>AniList.details(id),null)]);
+  const optional=Promise.all([settle(2,()=>trackingEntryState(id),{entry:null,error:Error('Could not check your saved list.')}),settle(3,()=>AniList.details(id),null)]);
   optional.then(()=>{if(batch.painted)this.paint(batch).catch(()=>{});});
   await core;if(!batch.values[0]){clearTimeout(timer);throw Error('Could not load this title. Try again.');}
   await Promise.race([optional,deadline]);clearTimeout(timer);if(this.scope()!==batch.scope)throw Error('Your tracking account changed. Reopen this title.');batch.dirty=false;return [...batch.values];

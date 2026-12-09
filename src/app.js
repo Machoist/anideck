@@ -1,6 +1,6 @@
 
 
-let activeStreamingServer = 'jellyfin';
+let activeStreamingServer = 'anikoto';
 function remotePlaybackProvider(server = activeStreamingServer) { return server === 'jellyfin' ? 'anikoto' : server==='animepahe'?'hianime':server; }
 const RemoteEpisodes = {
   cache:new Map(),pending:new Map(),timeoutMs:6000,
@@ -241,11 +241,7 @@ const App = {
     await LocalTracker.init();
     await Art.load();
     this.bindShell();
-    if (signedIn) {
-      try { await Jellyfin.call(`/Users/${Jellyfin.userId}`); return this.enter(); }
-      catch (e) { if (e.status !== 401) return this.enter(); await Jellyfin.logout(); }
-    }
-    if (Tracker.loggedIn()) return this.enter();
+    if (signedIn || Tracker.loggedIn()) return this.enter();
     hideSplash();
     this.showLogin();
   },
@@ -285,19 +281,19 @@ const App = {
   async disconnectJellyfin() {
     if (Player.el && !Player.el.hidden && Player.server === 'jellyfin') Player.close();
     await Jellyfin.logout(); await this.refreshLibrary(); this.updateWho();
-    if (!Tracker.loggedIn()) return this.showLogin();
-    toast('Jellyfin library disconnected', 'good'); return this.nav('home');
+    toast('Jellyfin library disconnected', 'good');
+    if (['library','show','movie'].includes(this.view)) return this.nav('home');
+    return this.refresh();
   },
 
   async enter() {
     if(!Tracker.loggedIn()){await LocalTracker.enable();await this.useTracker('local');}
     if(typeof Cloud!=='undefined')await Cloud.init();
-    splash(`Welcome back, ${(Tracker.loggedIn() ? Tracker.userName : Jellyfin.userName) || 'friend'}`);
-    if (!Jellyfin.connected()) activeStreamingServer = 'anikoto';
+    splash(`Welcome back, ${Tracker.userName || 'friend'}`);
     $('#login').hidden = true;
     $('#shell').hidden = false;
     this.updateWho();
-    if(!Jellyfin.connected())await this.refreshLibrary();else this.buildNav();
+    this.buildNav();
     await this.nav('home'); if(typeof DiscordPresence!=='undefined')DiscordPresence.browse();
     // Wait for the home page to draw (max ~6s) so the app opens fully formed.
     for (let i = 0; i < 60 && !$('#main .home-rows, #main .empty, #main .page'); i++) await new Promise((r) => setTimeout(r, 100));
@@ -335,7 +331,7 @@ const App = {
     ['mousemove', 'keydown', 'wheel', 'mousedown'].forEach((ev) => window.addEventListener(ev, () => { lastInput = Date.now(); }, { passive: true }));
     const refresh = (minAge) => {
       if (!$('#player').hidden || !$('#modal').hidden || $('#shell').hidden) return;
-      if (!['home', 'library', 'mylist', 'show', 'anime', 'movie', 'profile', 'requests'].includes(this.view)) return;
+      if (!['home', 'library', 'mylist', 'show', 'anime', 'movie', 'profile'].includes(this.view)) return;
       if (document.activeElement?.matches('input, textarea, select')) return;
       if (Date.now() - (this.renderedAt || 0) < minAge) return;
       this.nav(this.view, this.params, false, true);
@@ -368,7 +364,6 @@ const App = {
     button.disabled=true;button.setAttribute('aria-busy','true');
     try{
       if(['library','show','movie'].includes(this.view))await this.refreshLibrary();
-      Promise.resolve(Notifier.check()).catch(error=>console.warn('Notifications:',error.message));
       await this.refresh();
     }catch(error){toast('Couldn’t refresh. Please try again.','bad');console.warn('Refresh:',error.message);}
     finally{button.disabled=false;button.removeAttribute('aria-busy');}
@@ -383,7 +378,7 @@ const App = {
     this.homeBrand=$('#home-brand');this.pageShortcuts=$('#page-shortcuts');
     $('#main').addEventListener('scroll',()=>{if(this.homeBrand)this.homeBrand.classList.toggle('scrolled-away',$('#main').scrollTop>8);},{passive:true});
 
-    $('.topbar').addEventListener('click', (e) => { // Home / Schedule / My list / Library / Requests / Settings
+    $('.topbar').addEventListener('click', (e) => { // Home / Schedule / My list / Library / Settings
       if (e.target.closest('#nav-current')) return this.toggleNavMenu();
       const b = e.target.closest('[data-view]');
       if (b) { this.toggleNavMenu(false); this.history = []; this.nav(b.dataset.view); }
@@ -459,7 +454,7 @@ const App = {
       const items = [...local];
       const add = (x) => { if (x.lib && seen.has(x.lib.Id)) return; if (x.lib) seen.add(x.lib.Id); items.push(x); };
       anime.forEach((a) => add({ kind: 'anime', id: a.id, title: a.title, year: a.year, episodes: a.episodes, subtype: a.subtype, genres: a.genres, rating: a.rating, poster: a.poster }));
-      tv.filter((x) => !x.genres.includes('anime')).forEach((x) => add({ kind: x.kind, id: x.id, title: x.title, year: x.year, episodes: x.episodes, genres: (x.genres || []).map((g) => g.replace(/(^|-)\w/g, (c) => c.toUpperCase()).replace(/-/g, ' ')), rating: x.rating, poster: x.poster, lib: this.findByIds(x.ids, x.title, x.year, x.kind), raw: x }));
+      tv.filter((x) => !x.genres.includes('anime')).forEach((x) => add({ kind: x.kind, id: x.id, title: x.title, year: x.year, episodes: x.episodes, genres: (x.genres || []).map((g) => g.replace(/(^|-)\w/g, (c) => c.toUpperCase()).replace(/-/g, ' ')), rating: x.rating, poster: x.poster, lib: null, raw: x }));
       renderSug(q, items.slice(0, 8), false, failure);
     };
     input.addEventListener('input', () => { syncSearchClear(); clearTimeout(sugTimer); ++sugSeq; if (input.value.trim().length < 2) return closeSug(); sugTimer = setTimeout(runSug, 280); });
@@ -561,17 +556,31 @@ const App = {
   /* ---------------- updates ---------------- */
   update: { state: 'idle' },
   applyUpdate(s) {
+    const installFailed=this.update.state==='downloading'&&s.installError;
     this.update=s;
+    if(installFailed)toast('Couldn’t install the update. Try again or choose Release notes in About.','bad');
     const banner=$('#update-banner');
-    if(banner)banner.hidden=true; // The bottom release bar owns the persistent reminder.
+    if(banner)banner.hidden=true; // The release bar owns the persistent reminder.
     const status=$('#upd-status');if(status)status.textContent=updateText(s);
-    const release=$('#upd-release');if(release){release.hidden=s.state!=='available';const version=release.querySelector('b');if(version)version.textContent='View release'+(s.version?' v'+s.version:'');}
+    const release=$('#upd-release');if(release){release.hidden=s.state!=='available';const version=release.querySelector('b');if(version)version.textContent=(s.canInstall?'Update now':'View release')+(s.version?' v'+s.version:'');}
+    const notes=$('#upd-notes');if(notes)notes.hidden=s.state!=='available'||!s.canInstall;
     if(typeof ReleaseNotice!=='undefined')ReleaseNotice.receive(s);
   },
   async openRelease(){
     try{const opened=await window.native.openRelease();if(!opened)toast('Check for a newer release first.');return opened;}
     catch{toast('Couldn’t open GitHub. Please try again.','bad');return false;}
   },
+  async installUpdate(){
+    try {
+      const started=await window.native.installUpdate();
+      if(!started)toast('Check for a newer release first.');
+      return started;
+    } catch {
+      toast('Couldn’t install the update. Try again or choose Release notes in About.','bad');
+      return false;
+    }
+  },
+
   async bindUpdates() {
     $('#update-banner').onclick=()=>this.openRelease();
     window.native.onUpdate(s=>this.applyUpdate(s));
@@ -582,13 +591,13 @@ const App = {
     // Bottom-left profile button, like AniView: your list account (Kitsu or AniList) when signed in.
     const tracked = Tracker.loggedIn();
     const social=typeof Cloud!=='undefined'&&Cloud.who===Cloud.ident()?Cloud.me:null;
-    const name = social?.name||(tracked ? Tracker.userName : Jellyfin.userName);
-    const img = social ? social.avatar||'' : tracked ? Tracker.avatar : Jellyfin.connected() ? `${Jellyfin.server}/Users/${Jellyfin.userId}/Images/Primary?quality=90&fillHeight=80` : '';
+    const name = social?.name || (tracked ? Tracker.userName : '');
+    const img = social ? social.avatar || '' : tracked ? Tracker.avatar : '';
     const initial = esc((name || '?').slice(0, 1).toUpperCase());
     $('#conn-btn').className = `profile-btn ${this.view === 'profile' ? 'active' : ''}`;
     $('#conn-btn').innerHTML = `<span class="avatar">${initial}${img ? `<img src="${esc(img)}" alt="">` : ''}</span>
-      <span class="conn-text"><b>${esc(name || 'Not signed in')}</b><span>${social?'AniDeck':tracked ? Tracker.name : 'Jellyfin'}</span></span>`;
-    $('#conn-btn').title = `${name || 'Not signed in'} · ${social?'AniDeck':tracked ? Tracker.name : 'Jellyfin'}`; // the top bar shows just the avatar
+      <span class="conn-text"><b>${esc(name || 'Not signed in')}</b><span>${social?'AniDeck':tracked ? Tracker.name : 'AniDeck'}</span></span>`;
+    $('#conn-btn').title = `${name || 'Not signed in'} · ${social?'AniDeck':tracked ? Tracker.name : 'AniDeck'}`; // the top bar shows just the avatar
   },
 
 
@@ -633,6 +642,8 @@ const App = {
 
   async refreshLibrary() {
     const generation=this.libraryGeneration=(this.libraryGeneration||0)+1;
+    if(Jellyfin.connected()&&!this.libraryScope&&typeof Jellyfin.pickFastestServer==='function')await Jellyfin.pickFastestServer();
+    if(this.libraryGeneration!==generation)return;
     const scope=JSON.stringify([Jellyfin.server,Jellyfin.userId,Jellyfin.token]);
     const current=()=>this.libraryGeneration===generation&&Jellyfin.connected()&&JSON.stringify([Jellyfin.server,Jellyfin.userId,Jellyfin.token])===scope;
     if (!Jellyfin.connected()) {
@@ -656,7 +667,7 @@ const App = {
       this.libraries=libraries;this.rawLists=lists;this.seasonsBySeries=bySeries;this.matches=matches;
     } catch (e) { if(!current())return;toast(`Couldn't load library: ${e.message}`, 'bad');return; }
     this.libraryLoadedAt=Date.now();
-    this.classify();this.buildNav();this.verifyWithKitsu();
+    this.classify();this.buildNav();
   },
 
   // What Kitsu said about an item, from saved matches: true (it's on Kitsu), false (not), undefined (not asked yet).
@@ -784,11 +795,6 @@ const App = {
     const n = norm(title);
     return this.allItems.find((it) => (!type || it.Type === type) && norm(it.Name) === n && (!year || !it.ProductionYear || Math.abs(it.ProductionYear - Number(year)) <= 1)) || null;
   },
-  // Library item for any request (anime via Kitsu index, movies/TV via ids).
-  requestHit(r) {
-    if (!r.kind || r.kind === 'anime') return this.libIndex?.find({ id: r.kitsuId, titles: [r.title] }) || null;
-    return this.findByIds(r.ids, r.title, r.year, r.kind);
-  },
   itemById(id) { return this.allItems.find((x) => x.Id === id); },
 
   buildNav() {
@@ -797,8 +803,7 @@ const App = {
       <button data-view="schedule" class="nav-item" title="Schedule">${icon('calendar')}<span>Schedule</span></button>
       <button data-view="mylist" class="nav-item" title="My list">${icon('list')}<span>My list</span></button>
       ${Tracker.loggedIn()?`<button data-view="friends" class="nav-item" title="Social">${icon('chat')}<span>Social</span></button>`:''}
-      ${Jellyfin.connected() ? `<button data-view="library" class="nav-item" title="My library">${icon('grid')}<span>My library</span></button>` : ''}
-      ${Requests.enabled() ? `<button data-view="requests" class="nav-item" title="Requests">${icon('send')}<span>Requests</span></button>` : ''}`;
+      ${Jellyfin.connected() ? `<button data-view="library" class="nav-item" title="My library">${icon('grid')}<span>My library</span></button>` : ''}`;
     this.markNav();
   },
 
@@ -951,7 +956,6 @@ const App = {
       case 'series': return this.openItem(d.id, d.season);
       case 'movie': return this.nav('movie', { id: d.id });
       case 'media': return this.nav('media', { id: d.id });
-      case 'animationTitle': return this.nav('animation', { id: d.id });
       case 'playMovie': return this.playMovie(d.id);
       case 'anilistLogin': return this.anilistLogin();
       case 'anilistLogout': await AniList.logout(); this.updateWho(); toast('Signed out of AniList', 'good'); return this.refresh();
@@ -1046,22 +1050,10 @@ const App = {
       case 'markSeason': {
         const eps = await Jellyfin.episodes(d.series, d.seasonId);
         const played = d.played === '1';
-        await Promise.all(eps.map((e) => Jellyfin.markPlayed(e.Id, played).catch(() => {})));
-        toast(played ? 'Season marked watched' : 'Season marked unwatched', 'good');
-        // Keep trackers in step when marking a whole season watched.
-        if (played && Number(d.season) !== 0) {
-          const real = eps.filter((e) => e.IndexNumber > 0);
-          if (this.isAnime(d.series)) {
-            const m = await Matcher.get(d.series, Number(d.season));
-            if (m && !m.none && Tracker.loggedIn() && App.settings.autoTrack && real.length) {
-              const last = Math.max(...real.map((e) => relativeEpisodeNumber(e, real)));
-              Tracker.setProgress(m.id, last, m.episodes).then(() => toast(`${Tracker.name}: ${m.title} → episode ${last}`, 'good')).catch((e) => toast(`${Tracker.name} update failed: ${e.message}`, 'bad'));
-            }
-          } else if (Trakt.loggedIn() && App.settings.traktTrack && real.length) {
-            const series = this.itemById(d.series) || await Jellyfin.item(d.series);
-            Trakt.markEpisodes(series, real).then((n) => toast(`Trakt: ${n} episodes marked watched`, 'good')).catch((e) => toast(`Trakt update failed: ${e.message}`, 'bad'));
-          }
-        }
+        const updates = await Promise.allSettled(eps.map(e => Jellyfin.markPlayed(e.Id, played)));
+        const failed = updates.filter(result => result.status === 'rejected').length;
+        if (failed) toast(`${eps.length - failed} of ${eps.length} episodes updated on Jellyfin`, 'bad');
+        else toast(played ? 'Season marked watched' : 'Season marked unwatched', 'good');
         return this.refresh();
       }
       case 'play': return this.playEpisode(d.id, d.series);
@@ -1088,8 +1080,6 @@ const App = {
       case 'bannerSrc': await setBannerPref(d.al, d.to); return this.refresh();
       case 'scheduleView': this.settings.scheduleView = d.mode; this.saveSettings(); return this.nav('schedule', { day: this.params?.day }, false, true);
       case 'fixMatch': return this.fixMatch(d.series, Number(d.season), d.query);
-      case 'request': return d.id.startsWith('trakt:') ? this.requestItem(this.traktCache?.[d.id]) : this.requestAnime(d.id);
-      case 'unrequest': await Requests.remove(d.id); return this.nav('requests', {}, false);
       case 'link': return window.native.openExternal(d.url);
       case 'kitsuLogin': return this.kitsuLogin();
       case 'traktLogin': return this.traktLogin();
@@ -1204,12 +1194,9 @@ const App = {
   async playMovie(id) {
     try {
       const movie = await Jellyfin.item(id);
-      Player.open({ episode: movie, series: { Name: movie.Name, Id: movie.Id }, season: { IndexNumber: 1 }, episodes: [movie], match: this.isAnime(id) ? undefined : null, movie: true }, () => {
-        if (['movie', 'home'].includes(this.view)) this.refresh();
+      Player.open({ episode: movie, series: { Name: movie.Name, Id: movie.Id }, season: { IndexNumber: 1 }, episodes: [movie], match: null, movie: true, provider: 'jellyfin' }, () => {
+        if (['movie', 'library'].includes(this.view)) this.refresh();
       });
-      if (this.isAnime(id)) {
-        Matcher.auto(movie, null, 1).then(async (match) => { if (!match) await this.confirmAnime(movie, match); Player.setMatch(match); }).catch(() => {});
-      }
     } catch (e) { toast(`Couldn't open movie: ${e.message}`, 'bad'); }
   },
 
@@ -1231,17 +1218,10 @@ const App = {
         episodes,
         provider: 'jellyfin',
         audio,
-        match: season.IndexNumber !== 0 && this.isAnime(series.Id) ? undefined : null
+        match: null
       }, () => {
-        if (['show', 'home'].includes(this.view)) this.refresh();
+        if (['show', 'library'].includes(this.view)) this.refresh();
       });
-      if (season.IndexNumber !== 0 && this.isAnime(series.Id)) {
-        Matcher.auto(series, season, episodes.filter((e) => e.IndexNumber > 0).length).then(async (match) => {
-          if(Player.ctx?.episode?.Id!==ep.Id||Player.ctx?.series?.Id!==series.Id)return;
-          if (!match && season.IndexNumber <= 1) await this.confirmAnime(series, match);
-          Player.setMatch(match);
-        }).catch(() => {});
-      }
     } catch (e) { toast(`Couldn't open episode: ${e.message}`, 'bad'); }
   },
 
@@ -1388,7 +1368,7 @@ const App = {
   },
 
   // "Watched up to here" on a library episode: this one and every earlier one in the season
-  // (or, on a watched one, unwatch it and everything after). Your Kitsu/AniList progress follows.
+  // On a watched episode, unwatch it and everything after it.
   async markUpTo(epId, played) {
     const eps = (this.showEps || []).filter((e) => e.IndexNumber > 0);
     const i = eps.findIndex((e) => e.Id === epId);
@@ -1397,11 +1377,6 @@ const App = {
     const targets = played ? eps.slice(i).filter(isPlayed) : eps.slice(0, i + 1).filter((e) => !isPlayed(e));
     try {
       await Promise.all(targets.map((e) => Jellyfin.markPlayed(e.Id, !played)));
-      const m = this.showCtx?.match;
-      if (m && Tracker.loggedIn() && this.isAnime(this.showCtx.id)) {
-        const num = relativeEpisodeNumber(eps[i], eps) || i + 1;
-        await setListProgress(m.id, played ? num - 1 : num, m.episodes).catch((x) => toast(`${Tracker.name} update failed: ${x.message}`, 'bad'));
-      }
       toast(played ? `Marked unwatched from episode ${eps[i].IndexNumber}` : `Watched up to episode ${eps[i].IndexNumber}`, 'good');
       this.nav(this.view, this.params, false, true);
     } catch (e) { toast(e.message, 'bad'); }
@@ -1712,31 +1687,6 @@ const App = {
     return Player.open({ episode: fakeEp, series: { Id: `kitsu-${kitsuId}`, Name: title },
       season: { Id: 's'+playbackSeason, IndexNumber: playbackSeason }, episodes: remoteEpisodes, match: knownMatch || { id: kitsuId, title, titleAliases:resolvedAliases, ...identity, mediaFormat:resolvedFormat, episodes: total || null },
       provider, audio, remoteOnly: true, movie, poster }, () => { if (['anime','home'].includes(this.view)) this.refresh(); }); // progress may have moved
-  },
-  async requestAnime(kitsuId) {
-    let anime;
-    try { anime = await Kitsu.anime(kitsuId); } catch (e) { return toast(e.message, 'bad'); }
-    return this.requestItem(anime);
-  },
-
-  async requestItem(anime) {
-    if (!Requests.enabled()) return toast('Connect a Jellyfin library to send requests', 'bad');
-    if (!anime) return toast('Couldn’t find that title, try searching again', 'bad');
-    if (await Requests.has(anime.id)) return toast('Already requested', 'good');
-    this.modal(`
-      <h2>Request “${esc(anime.title)}”</h2>
-      <p class="muted" style="margin:0">This sends a request to the server owner. Nothing downloads automatically.</p>
-      <label>Note (optional)<textarea id="rq-note" rows="3" placeholder="e.g. Dub please, or just season 1"></textarea></label>
-      <div class="row gap"><button class="btn primary" id="rq-go">Send request</button><button class="btn ghost" id="rq-cancel">Cancel</button></div>`);
-    $('#rq-cancel').onclick = () => this.closeModal();
-    $('#rq-go').onclick = async () => {
-      const b = $('#rq-go'); b.disabled = true; b.textContent = 'Sending…';
-      try {
-        await Requests.send(anime, $('#rq-note').value.trim());
-        this.closeModal(); toast(`Requested ${anime.title}`, 'good');
-        this.refresh();
-      } catch (e) { b.disabled = false; b.textContent = 'Send request'; toast(e.message, 'bad'); }
-    };
   },
 };
 
@@ -2086,51 +2036,18 @@ window.addEventListener('resize', () => updateRailArrows());
 
 /* ================================ NOTIFICATIONS ================================ */
 // Keeps a small list of notifications on this PC:
-//  - a new episode was added for a show you've started watching
-//  - a show you requested is now in the library
 const Notifier = {
   list: [], timer: null,
 
   async start() {
-    this.list = ((await window.native.get('notifications')) || []).filter(n => n.type !== 'episode');
+    this.list = ((await window.native.get('notifications')) || []).filter(n => n.type !== 'episode' && n.type !== 'request');
     this.render();
-    this.check();
     clearInterval(this.timer);
-    this.timer = setInterval(async () => { if(['library','show','movie'].includes(App.view))await App.refreshLibrary(); this.check(); }, 15 * 60 * 1000);
+    this.timer = setInterval(async () => { if(['library','show','movie'].includes(App.view))await App.refreshLibrary(); }, 15 * 60 * 1000);
   },
 
   async save() { await window.native.set('notifications', this.list.slice(0, 60)); },
   unread() { return this.list.filter((n) => (typeof NotificationPrefs==='undefined'||NotificationPrefs.allows(n.type))&&!n.read&&(!n.owner||n.owner===Cloud.ident())).length; },
-
-  async check() {
-    if(!['library','show','movie'].includes(App.view))return;
-    let fresh = [];
-    const known = new Set(this.list.map((n) => n.key));
-    // Requests that are now in the library
-    try {
-      for (const r of await Requests.list()) {
-        const key = `req:${r.kitsuId}`;
-        if (known.has(key)) continue;
-        const hit = App.requestHit(r);
-        if (hit) Requests.markAdded(r.kitsuId);
-        if (hit) fresh.push({ key, type: 'request', title: r.title, body: 'Your request was added to the library', img: r.poster, act: 'series', id: hit.Id, at: Date.now() });
-      }
-    } catch { /* ignore */ }
-
-    if(typeof NotificationPrefs!=='undefined')fresh=fresh.filter(n=>NotificationPrefs.allows(n.type));
-    if (!fresh.length) return;
-    this.list = [...fresh, ...this.list];
-    await this.save();
-    this.render();
-    // Windows notification (one summary if several arrive at once)
-    if(typeof NotificationPrefs!=='undefined'&&!NotificationPrefs.prefs.desktop)return;
-    try {
-      const n = fresh.length === 1
-        ? new Notification(fresh[0].title, { body: fresh[0].body, silent: false })
-        : new Notification('AniDeck', { body: `${fresh.length} new updates: ${fresh.slice(0, 3).map((f) => f.title).join(', ')}${fresh.length > 3 ? '…' : ''}` });
-      n.onclick = () => { this.open(fresh[0]); };
-    } catch { /* notifications blocked */ }
-  },
 
   // `opening`: the panel was just opened, so its rows deal in one after another (other redraws don't replay that).
   render(opening = false) {
@@ -2147,10 +2064,10 @@ const Notifier = {
     if (panel.hidden) return;
     panel.classList.toggle('fresh', opening);
     const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`; };
-    const kind = (n) => (n.type==='message'?['Message','chat']:n.type==='invite'?['Watch invitation','clock']:n.type==='message-request'?['Message request','chat']:n.type === 'friend' ? ['Friend request','user'] : n.type === 'request' ? ['Request ready', 'checkCircle'] : ['New episode', 'play']);
+    const kind = (n) => (n.type==='message'?['Message','chat']:n.type==='invite'?['Watch invitation','clock']:n.type==='message-request'?['Message request','chat']:n.type === 'friend' ? ['Friend request','user'] : ['New episode', 'play']);
     // Filter by notification category, then group by day.
     const filter = this.filter || 'all';
-    const visible=this.list.filter(n=>(!n.owner||n.owner===Cloud.ident())&&(typeof NotificationPrefs==='undefined'||NotificationPrefs.allows(n.type)));const counts = { all: visible.length, request: visible.filter(n=>n.type==='request').length, friend:visible.filter(n=>n.type==='friend').length };
+    const visible=this.list.filter(n=>(!n.owner||n.owner===Cloud.ident())&&(typeof NotificationPrefs==='undefined'||NotificationPrefs.allows(n.type)));const counts = { all: visible.length, friend:visible.filter(n=>n.type==='friend').length };
     const shown = this.list.map((n, i) => [n, i]).filter(([n])=>(!n.owner||n.owner===Cloud.ident())&&(typeof NotificationPrefs==='undefined'||NotificationPrefs.allows(n.type))).filter(([n]) => filter === 'all' || n.type === filter);
     const day0 = new Date(); day0.setHours(0, 0, 0, 0);
     const group = (t) => (t >= +day0 ? 'Today' : t >= +day0 - 86400000 ? 'Yesterday' : 'Earlier');
@@ -2163,12 +2080,12 @@ const Notifier = {
           <span class="n-acts">${n.act === 'play' ? `<button class="n-act play" data-n="play" data-i="${i}" title="Play now">${icon('play', 'fill')}</button>` : ''}<button class="n-act" data-n="read" data-i="${i}" title="${n.read ? 'Mark unread' : 'Mark read'}">${icon(n.read ? 'bell' : 'check')}</button><button class="n-act" data-n="dismiss" data-i="${i}" title="Dismiss">${icon('close')}</button></span>
         </div>`;
     }).join('');
-    const tabs = this.list.length ? `<div class="n-tabs" role="tablist">${[['all', 'All'], ['request', 'Requests'],['friend','Friends']].filter(([v]) => v === 'all' || counts[v]).map(([v, l]) => `<button class="n-tab ${filter === v ? 'on' : ''}" data-filter="${v}" role="tab" aria-selected="${filter === v}">${l}<small>${counts[v]}</small></button>`).join('')}</div>` : '';
+    const tabs = this.list.length ? `<div class="n-tabs" role="tablist">${[['all', 'All'], ['friend','Friends']].filter(([v]) => v === 'all' || counts[v]).map(([v, l]) => `<button class="n-tab ${filter === v ? 'on' : ''}" data-filter="${v}" role="tab" aria-selected="${filter === v}">${l}<small>${counts[v]}</small></button>`).join('')}</div>` : '';
     panel.innerHTML = `<div class="notif-head"><span class="n-bell">${icon('bell')}</span><b>Notifications</b>${c ? `<span class="notif-new">${c} new</span>` : ''}<span class="spacer"></span>
         ${this.list.length ? `${c ? `<button class="notif-tool" id="n-read" title="Mark all read">${icon('check')}<span>Read all</span></button>` : ''}<button class="notif-tool" id="n-clear" title="Clear all">${icon('trash')}<span>Clear</span></button>` : ''}</div>
       ${tabs}
       ${this.list.length ? `<div class="notif-list">${rows || '<div class="n-none">Nothing in this filter.</div>'}</div>`
-        : `<div class="notif-empty"><span class="notif-empty-bell" aria-hidden="true">${icon('bell')}</span><b>You’re all caught up</b><span>Fulfilled library requests, messages, and invitations land here.</span></div>`}
+        : `<div class="notif-empty"><span class="notif-empty-bell" aria-hidden="true">${icon('bell')}</span><b>You’re all caught up</b><span>Messages and invitations land here.</span></div>`}
       <div class="notif-foot"><button class="link-btn" data-n="schedule">${icon('calendar')}See what’s airing this week</button></div>`;
     // One handler for the panel; it keeps clicks from reaching the "click outside closes" listener (rows get redrawn).
     panel.onclick = async (e) => {
@@ -2607,7 +2524,7 @@ function heroSlide(sl, i) {
       <div class="slide-bg"><img class="slide-img" alt="" ${saved?`src="${esc(saved.image.u)}" data-best="${esc(saved.image.u)}"`:''} data-srcs="${esc(JSON.stringify(sl.srcs || []))}" data-fan="${esc(JSON.stringify(sl.fan || null))}"></div>
       <div class="slide-text">${heading}<div class="slide-meta">${esc(meta)}</div><p>${esc(a.synopsis)}</p>
         <div class="row gap">
-          ${lib ? `<button class="btn primary" data-act="series" data-id="${esc(lib.Id)}">▶ Watch now</button>` : Requests.enabled() ? `<button class="btn primary" data-act="request" data-id="${esc(a.id)}">＋ Request</button>` : ''}
+          ${lib ? `<button class="btn primary" data-act="series" data-id="${esc(lib.Id)}">▶ Watch now</button>` : ''}
           <button class="btn ghost glass" data-act="anime" data-id="${esc(a.id)}" data-titles="${esc(JSON.stringify(a.titles))}">Details</button>
         </div></div></div>`;
   }
@@ -2739,7 +2656,7 @@ function showTint(el, hex) {
   el.style.setProperty('--accent-rgb', rgb); el.style.setProperty('--accent', `rgb(${rgb})`);
   el.style.setProperty('--accent2-rgb', rgb); el.style.setProperty('--accent-2', `rgb(${rgb})`);
 }
-const VIEW_TITLES = { home: 'Home', schedule: 'Schedule', mylist: 'My list', library: 'Library', requests: 'Requests', settings: 'Settings', profile: 'Profile', friends:'Social', browse: 'Browse', search: 'Search', homesections: 'Home rows' };
+const VIEW_TITLES = { home: 'Home', schedule: 'Schedule', mylist: 'My list', library: 'My library', settings: 'Settings', profile: 'Profile', friends:'Social', browse: 'Browse', search: 'Search', homesections: 'Home rows' };
 function setWindowTitle(view, main) {
   const t = VIEW_TITLES[view] || main.querySelector('.hero-text h1, .sub-head h1, .page-head h1')?.textContent?.trim();
   document.title = t ? `${t} · AniDeck` : 'AniDeck';
@@ -2876,7 +2793,7 @@ function skeleton(view) {
     : `<div class="page schedule sch-timeline">${head}<div class="sch-wrap">${scheduleTimelineSkeleton()}</div></div>`;
   if (view === 'home') return `<div class="skel sk-banner"></div><div class="page">${'<div class="skel sk-line" style="width:200px;height:20px;margin:6px 0 14px"></div><div class="sk-rail">' + posterSkeleton(9) + '</div>'}</div>`;
   if (view === 'thread') return `<div class="page">${head}${commentSkeleton()}</div>`;
-  if (['library', 'browse', 'search', 'mylist', 'requests', 'downloads'].includes(view)) return `<div class="page">${head}<div class="grid">${posterSkeleton(18)}</div></div>`;
+  if (['library', 'browse', 'search', 'mylist', 'downloads'].includes(view)) return `<div class="page">${head}<div class="grid">${posterSkeleton(18)}</div></div>`;
   return `<div class="page">${head}<div class="sk-stack">${linesSkeleton(6, 44)}</div></div>`;
 }
 
@@ -3386,11 +3303,12 @@ function homeShelf(html, id) {
 function updateText(s) {
   switch(s?.state){
     case 'checking':return 'Checking GitHub for a newer release…';
-    case 'available':return `Version ${s.version} is available. View the release notes and downloads on GitHub.`;
+    case 'available':return s.canInstall ? `Version ${s.version} is ready to download and install.` : `Version ${s.version} is available on GitHub.`;
+    case 'downloading':return `Downloading version ${s.version}… AniDeck will restart when ready.`;
     case 'latest':return 'No newer public release was found.';
     case 'unpublished':return 'No public release is available yet.';
     case 'error':return s.message||'Couldn’t check GitHub. Try again later.';
-    default:return (s?.state==='test'||s?.channel==='test'||s?.testBuild||App.config?.testBuild)?'Test builds install manually. Automatic updates are off. Check GitHub for public releases.':s?.packaged===false?'Development build · check public releases manually.':'Checks GitHub automatically. Choose when to download and install.';
+    default:return (s?.state==='test'||s?.channel==='test'||s?.testBuild||App.config?.testBuild)?'New stable releases appear here. Install this test build’s replacement manually.':s?.packaged===false?'Development build · check public releases manually.':'Checks GitHub automatically. Choose when to download and install.';
   }
 }
 
@@ -3404,6 +3322,7 @@ function splash(msg){
   const el=$('#splash');if(!el)return;
   clearTimeout(splashExitTimer);splashExitTimer=null;
   const replay=el.hidden||el.classList.contains('out');
+  splashReady=false;
   el.hidden=false;el.classList.remove('out','failed');if(replay)replaySplash(el);el.setAttribute('aria-busy','true');
   const retry=$('#splash-retry');if(retry)retry.hidden=true;
   const status=$('#splash-msg');if(status){status.setAttribute('role','status');if(msg)status.textContent=msg;}
@@ -3982,13 +3901,13 @@ const Views = {
 
   async library({ cat }) {
     if(Jellyfin.connected()&&(!App.libraryLoadedAt||Date.now()-App.libraryLoadedAt>120000))await App.refreshLibrary();
-    if (!Jellyfin.connected()) return `<div class="page"><h1>Your Jellyfin library</h1><div class="empty">Connect a Jellyfin server to browse your own media here.<br>You can browse and stream anime without one.<br><br><button class="btn primary" data-act="jellyLogin">Connect Jellyfin library</button></div></div>`;
+    if (!Jellyfin.connected()) return `<div class="page"><h1>My library</h1><div class="empty">Connect a Jellyfin server to browse your own media here.<br>You can browse and stream anime without one.<br><br><button class="btn primary" data-act="jellyLogin">Connect Jellyfin library</button></div></div>`;
     const cats = [['tv','TV shows'],['movies','Movies'],['anime','Anime']];
     const counts = Object.fromEntries(cats.map(([c]) => [c, App.allItems.filter((x) => App.category(x) === c).reduce((n, x) => n + App.entriesFor(x).length, 0)]));
     if (!cat || !counts[cat]) cat = cats.find(([c]) => counts[c])?.[0] || cats[0][0];
     App.params.cat = cat;
     return `<div class="page">
-      <div class="page-head"><h1>Your Jellyfin library</h1><span class="spacer"></span>
+      <div class="page-head"><h1>My library</h1><span class="spacer"></span>
         <select id="lib-sort" style="width:180px"><option value="name">A–Z</option><option value="added">Recently added</option><option value="year">Newest first</option><option value="unwatched">Unwatched</option></select>
         <input type="search" id="lib-filter" placeholder="Filter…" style="width:240px"></div>
       <div class="tabs" ${cats.length < 2 ? 'hidden' : ''}>${cats.filter(([c]) => counts[c]).map(([c, l]) => `<button class="tab ${c === cat ? 'active' : ''}" data-act="libTab" data-cat="${c}">${l}<span class="tab-count"> ${counts[c]}</span></button>`).join('')}</div>
@@ -4014,7 +3933,7 @@ const Views = {
   },
 
   // One season's page. Each season is its own entry (like AniList/Kitsu); the others are linked under Related.
-  async show({ id, season, range, tab = 'episodes' }, rid) {
+  async show({ id, season, range }, rid) {
     const [series, seasonList] = await Promise.all([Jellyfin.item(id), Jellyfin.seasons(id)]); // together, not one after the other
     const seasons = seasonList.sort((a, b) => (a.IndexNumber ?? 99) - (b.IndexNumber ?? 99));
     if (!seasons.length) return `<div class="page"><div class="empty">No seasons found for ${esc(series.Name)}.</div></div>`;
@@ -4023,82 +3942,44 @@ const Views = {
     const episodes = await Jellyfin.episodes(id, cur.Id);
     if (App.stale(rid)) return '';
     const n = cur.IndexNumber ?? 1;
-    const anime = App.isAnime(id);if(!anime)tab='episodes';
-    let match = n === 0 || !anime ? null : await Matcher.auto(series, cur, episodes.filter((e) => e.IndexNumber > 0).length);
-    // Only the first season decides (later seasons can legitimately be missing on Kitsu).
-    if (anime && !match && n <= 1 && await App.confirmAnime(series, match)) return Views.show({ id, season, range, tab }, rid);
-    App.matches = await Matcher.all(); App.libIndex = buildLibraryIndex([], {});
-    App.showCtx = { id, n, match };
-    App.showEps = episodes; // for "Watched up to here"
+    App.showCtx = { id, n, match: null };
+    App.showEps = episodes;
     App.showAl = null;
-    const [entry, kfull, al] = await Promise.all([
-      match && Tracker.loggedIn() ? Tracker.entry(match.id).catch(() => null) : null,
-      match ? Kitsu.animeFull(match.id).catch(() => null) : null,
-      match && anime ? AniList.details(match.id).catch(() => null) : null, // AniList art + next episode
-    ]);
-    if (App.stale(rid)) return '';
-    App.showAl = al;
 
     // ---- summary numbers
     const real = episodes.filter((e) => e.IndexNumber > 0);
     const watchedCount = real.filter((e) => e.UserData?.Played).length;
     const resumeEp = episodes.find((e) => e.UserData?.PlaybackPositionTicks > 0 && !e.UserData?.Played);
     const nextEp = resumeEp || real.find((e) => !e.UserData?.Played) || real[0] || episodes[0];
-    const total = al?.episodes || kfull?.episodes || match?.episodes || real.length;
-    const rating = al?.score || kfull?.rating || (n <= 1 && series.CommunityRating ? Math.round(series.CommunityRating * 10) : null);
-    const genres = (al?.genres?.length ? al.genres : kfull?.genres?.length ? kfull.genres : series.Genres || []).slice(0, 8);
-    const statusText = al?.status || kfull?.status || (series.Status === 'Continuing' ? 'airing' : series.Status === 'Ended' ? 'finished' : series.Status || '');
-    // Planned episode count from AniList/Kitsu when they have one ("3 / 12"); "?" only when neither knows.
-    const knownTotal = al?.episodes || kfull?.episodes || match?.episodes || (!/current|airing|releasing|upcoming|unreleased|tba/i.test(statusText) ? real.length : null) || null;
-    const year = al?.year || kfull?.year || cur.ProductionYear || series.ProductionYear || '';
-    // A matched season uses AniList's own title ("Black Clover Season 2") and art: its cover and banner usually beat library images.
-    const title = (n > 0 && al?.title) || entryTitle({ item: series, season: n, seasonItem: seasons.length > 1 ? cur : undefined });
-    const posterImg = al?.cover || (cur.ImageTags?.Primary ? Jellyfin.img(cur.Id, 'Primary', { fillHeight: 540 }) : series.ImageTags?.Primary ? Jellyfin.img(id, 'Primary', { fillHeight: 540 }) : kfull?.poster || '');
-    const bg = al?.banner || (series.BackdropImageTags?.length ? Jellyfin.img(id, 'Backdrop', { fillWidth: 1920 }) : (kfull?.cover || ''));
-    // upgradeBackdrop() swaps in the first of these that's sharp enough (anime art first, then fanart, then your library's).
-    const jellyBg = series.BackdropImageTags?.length ? Jellyfin.img(id, 'Backdrop', { maxWidth: 3840, quality: 92 }) : '';
-    const bgSrcs = { lib: id, first: anime ? [al?.banner] : [jellyBg], alId: anime ? al?.id : null, mid: [kfull?.coverHd], last: anime ? [jellyBg] : [], fanart: [al?.title || series.Name, year] };
+    const total = real.length;
+    const rating = series.CommunityRating ? Math.round(series.CommunityRating * 10) : null;
+    const genres = (series.Genres || []).slice(0, 8);
+    const statusText = series.Status || '';
+    const year = cur.ProductionYear || series.ProductionYear || '';
+    const title = entryTitle({ item: series, season: n, seasonItem: seasons.length > 1 ? cur : undefined });
+    const posterId = cur.ImageTags?.Primary ? cur.Id : series.ImageTags?.Primary ? id : null;
+    const posterImg = posterId ? Jellyfin.img(posterId, 'Primary', { fillHeight: 540 }) : '';
+    const bg = series.BackdropImageTags?.length ? Jellyfin.img(id, 'Backdrop', { fillWidth: 1920 }) : '';
     const seasonLabel = (d) => { if (!d) return ''; const m = Number(d.slice(5, 7)); return `${m <= 3 ? 'Winter' : m <= 6 ? 'Spring' : m <= 9 ? 'Summer' : 'Fall'} ${d.slice(0, 4)}`; };
-    const mins = real[0]?.RunTimeTicks ? Math.round(real[0].RunTimeTicks / TICKS / 60) : kfull?.episodeLength;
+    const mins = real[0]?.RunTimeTicks ? Math.round(real[0].RunTimeTicks / TICKS / 60) : null;
 
     // ---- hero
-    const meta = metaLine({ rating, next: al?.next, rest: [esc(al?.format || kfull?.subtype || (anime ? 'TV' : 'TV show')), esc(year), total ? `${total} eps` : '', esc(statusText)] });
+    const meta = metaLine({ rating, rest: ['TV show', esc(year), total ? `${total} eps` : '', esc(statusText)] });
     const playLabel = nextEp ? `${resumeEp ? 'Resume' : 'Play'} Episode ${nextEp.IndexNumber ?? ''}` : (real.length ? `Rewatch Episode 1` : 'Play');
     const allWatched = real.length && watchedCount === real.length;
     const menu = `<button data-act="markSeason" data-series="${esc(id)}" data-season-id="${esc(cur.Id)}" data-season="${n}" data-played="${allWatched ? 0 : 1}">${allWatched ? 'Mark season unwatched' : 'Mark season watched'}</button>`
-      + `<button data-act="selectAllEps">Select episodes…</button>`
-      + (anime && n > 0 ? `<button data-act="fixMatch" data-series="${esc(id)}" data-season="${n}">${match ? 'Wrong show? Change Kitsu match' : 'Find it on Kitsu'}</button>` : '')
-      + (ANIME_ONLY ? `<button data-act="setAnime" data-id="${esc(id)}" data-val="0">Use Jellyfin progress only</button>` : '');
-    const wrongShow = anime && n > 0
-      ? `<button class="wrong-show" data-act="fixMatch" data-series="${esc(id)}" data-season="${n}" title="${match ? `Matched to ${esc(match.title)} on Kitsu` : 'Not matched on Kitsu yet'}">⇄ ${match ? 'Wrong show?' : 'Find on Kitsu'}</button>` : '';
-    const tracker = anime
-      ? (match ? (Tracker.loggedIn() ? statusPicker(match.id, entry?.status, entry?.reconsuming) : '<button class="btn ghost" data-act="goAccount">Sign in to track</button>') : '')
-      : (Trakt.available() && !Trakt.loggedIn() ? '<button class="btn ghost" data-act="traktLogin">Connect Trakt</button>' : '');
-
-    // ---- left column
-    const progressNum = anime && entry ? entry.progress : watchedCount;
-    const barTotal = knownTotal || Math.max(real.length, progressNum);
-    const progressPct = barTotal ? Math.min(100, (progressNum / barTotal) * 100) : 0;
-    const editable = anime && match && Tracker.loggedIn();
-    // Matched shows keep the card clean ("Wrong show?" and the ⋮ menu still change the match); otherwise explain why it isn't tracking.
-    const note = anime
-      ? (match ? '' : n === 0 ? 'Specials aren’t tracked' : `No Kitsu match found · <button class="link-btn small" data-act="fixMatch" data-series="${esc(id)}" data-season="${n}">find it</button>`)
-      : (Trakt.loggedIn() ? (App.settings.traktTrack ? 'Tracking on Trakt' : 'Trakt auto-tracking off') : 'Not tracked') + (App.animeSignal[id] ? ` · Actually anime? <button class="link-btn small" data-act="fixMatch" data-series="${esc(id)}" data-season="${n || 1}">Find it on Kitsu</button>` : '');
-    const progressCardHtml = progressCard({
-      editable, kitsuId: match?.id, total, title: match?.title || '', num: progressNum, of: knownTotal, pct: progressPct, note,
-      label: anime && entry ? (entry.reconsuming ? 'Rewatching' : STATUS_LABELS[entry.status] || entry.status) : editable ? 'Add to your list' : anime && match ? 'Not on your list' : 'Watched',
-    });
+      + `<button data-act="selectAllEps">Select episodes…</button>`;
+    const progressCardHtml = progressCard({ label: 'Watched', num: watchedCount, of: total, pct: total ? watchedCount / total * 100 : 0 });
     const playSub = `<span class="hero-srv">Jellyfin</span> · ${resumeEp ? `from ${fmtTime(resumeEp.UserData.PlaybackPositionTicks / TICKS)}` : esc(n === 0 ? 'Specials' : `Season ${n}`)}`;
     const details = [
-      ['Format', kfull?.subtype || (anime ? 'TV' : 'TV show')], ['Episodes', total], ['Status', statusText],
-      ['Season', al?.season || (kfull?.startDate ? seasonLabel(kfull.startDate) : (cur.PremiereDate || series.PremiereDate) ? seasonLabel(cur.PremiereDate || series.PremiereDate) : '')],
+      ['Format', 'TV show'], ['Episodes', total], ['Status', statusText],
+      ['Season', seasonLabel(cur.PremiereDate || series.PremiereDate)],
       ['Score', rating ? `${rating}%` : ''], ['Studio', (series.Studios || []).map((x) => x.Name).slice(0, 2).join(', ')],
-      ['Rating', series.OfficialRating || kfull?.ageRating || ''], ['Runtime', mins ? `${mins} min / ep` : ''],
+      ['Rating', series.OfficialRating || ''], ['Runtime', mins ? `${mins} min / ep` : ''],
     ].filter(([, v]) => v);
-    // A later season's own synopsis (from Kitsu) beats the show-wide one from Jellyfin.
-    const about = (n > 1 ? kfull?.synopsis || cur.Overview || series.Overview : series.Overview || kfull?.synopsis) || '';
+    const about = cur.Overview || series.Overview || '';
 
-    // Prequel / sequel = the neighbouring seasons in your library; AniList's other relations are added after load.
+    // Link adjacent seasons from the same Jellyfin series.
     const near = [[n - 1, 'Prequel'], [n + 1, 'Sequel']].map(([k, rel]) => [seasons.find((s) => n > 0 && k > 0 && (s.IndexNumber ?? 1) === k), rel]).filter(([s]) => s);
     const nearCards = near.map(([s, rel]) => {
       const e = { item: series, season: s.IndexNumber ?? 1, seasonItem: s };
@@ -4122,17 +4003,15 @@ const Views = {
     const epRows = list.map((ep, row) => {
       const eager = row < 8 ? 'eager" fetchpriority="high' : 'lazy'; // the first rows load straight away
       const img = ep.ImageTags?.Primary ? Jellyfin.img(ep.Id, 'Primary', { fillWidth: 440 }) : bg;
-      const rel = !ep.ImageTags?.Primary && match && ep.IndexNumber > 0 ? relativeEpisodeNumber(ep, episodes) : null; // filled from Kitsu in showAfter
       const pct = ep.UserData?.PlayedPercentage, played = typeof isEpPlayed === "function" ? isEpPlayed(ep) : ep.UserData?.Played, isNext = nextEp && ep.Id === nextEp.Id;
       const epMeta = [ep.RunTimeTicks ? `${Math.round(ep.RunTimeTicks / TICKS / 60)} min` : '', ep.PremiereDate ? ep.PremiereDate.slice(0, 10) : ''].filter(Boolean).join(' · ');
-      return `<div class="ep ${isNext ? 'next' : ''} ${played ? 'played' : ''}" id="ep-row-${esc(label(ep))}" data-ep="${esc(ep.Id)}"${rel ? ` data-kthumb="${rel}"` : ''}>
+      return `<div class="ep ${isNext ? 'next' : ''} ${played ? 'played' : ''}" id="ep-row-${esc(label(ep))}" data-ep="${esc(ep.Id)}">
         <button class="card" data-act="play" data-id="${esc(ep.Id)}" data-series="${esc(id)}"><div class="thumb">${img ? `<img loading="${eager}" src="${esc(img)}" alt="">` : ''}<div class="play">▶</div>${played ? `<span class="ep-badge" title="Watched">${icon('tick')}</span>` : ''}${pct ? `<div class="bar"><div style="width:${Math.round(pct)}%"></div></div>` : ''}</div></button>
         <div class="ep-info"><div class="ep-num">Episode ${esc(label(ep))}${isNext ? ' <span class="up-next">UP NEXT</span>' : ''}${epMeta ? ` <span class="ep-meta">${esc(epMeta)}</span>` : ''}</div>
           <div class="ep-title">${esc(ep.Name || '')}</div>
           ${ep.Overview ? `<div class="ep-overview">${esc(ep.Overview)}</div>` : ''}</div>
         <div class="ep-actions">
           <button class="ep-act ${played ? 'on' : ''}" data-act="epUpTo" data-id="${esc(ep.Id)}" data-played="${played ? 1 : 0}" data-tip="${played ? 'Unwatch from here' : 'Watched up to here'}" aria-label="${played ? 'Unwatch from here' : 'Watched up to here'}">${icon('checkCircle')}</button>
-          ${match && ep.IndexNumber > 0 ? `<button class="ep-act" data-act="epDiscuss" data-num="${esc(ep.IndexNumber)}" data-watched="${played ? 1 : 0}" data-tip="Discuss this episode" aria-label="Discuss this episode">${icon('chat')}</button>` : ''}
         </div>
       </div>`;
     }).join('');
@@ -4141,7 +4020,6 @@ const Views = {
     const audioMode = App.settings.showAudio?.[id] || (App.settings.audioLang === 'eng' ? 'dub' : 'sub');
     const actionBar = `<div class="ep-actionbar">
         <span class="server-pill" title="Playback from your private library">${getServerLabel('jellyfin',true)}</span>
-        ${wrongShow}
         ${titleAudioPicker(audioMode,'subDub',id)}
       </div>`;
     const tip = App.settings.hideEpTip ? '' : `<div class="ep-tip">${icon('info')}<span>Right-click an episode for more, or Ctrl+click to select several</span><button class="link-btn" data-act="hideEpTip" data-tip="Got it" aria-label="Got it">${icon('close')}</button></div>`;
@@ -4151,19 +4029,17 @@ const Views = {
             ${ranges.map(([a, b], i) => `<button class="chip ${i === r ? 'on' : ''}" data-act="epRange" data-range="${i}">${label(episodes[a])}–${label(episodes[b - 1])}</button>`).join('')}
           </div>` : ''}
           <div class="ep-list">${epRows}</div>`;
-    const mainTabs = [['episodes', 'Episodes'], ['discussion', 'Discussion'], ['friends', 'Friends']];
 
     return `
-      <div class="detail-hero"><div class="hero-bg" data-bgs="${esc(JSON.stringify(bgSrcs))}" style="${bg ? `background-image:url('${esc(bg)}')` : ''}"></div>
+      <div class="detail-hero"><div class="hero-bg" style="${bg ? `background-image:url('${esc(bg)}')` : ''}"></div>
         <div class="hero-inner">
           <div class="hero-poster">${posterImg ? `<img src="${esc(posterImg)}" alt="">` : ''}</div>
           <div class="hero-text">
-            ${logoHeading(title,titleArtworkId(match?.id,al),al?.englishTitle||al?.title||title)}
+            <h1>${esc(title)}</h1>
             <div class="meta-line">${meta}</div>
-            ${genres.length ? `<div class="genre-chips">${genres.map((g) => `<button class="genre" data-act="browseGenre" data-genre="${esc(g)}" data-src="${anime ? 'anime' : 'show'}">${esc(g)}</button>`).join('')}</div>` : ''}
+            ${genres.length ? `<div class="genre-chips">${genres.map((g) => `<span class="genre">${esc(g)}</span>`).join('')}</div>` : ''}
             <div class="row gap hero-actions">
               ${nextEp ? `<button class="btn primary resume-btn" data-act="play" data-id="${esc(nextEp.Id)}" data-series="${esc(id)}" title="${esc(nextEp.Name || '')}">${icon('play', 'fill')}<span class="resume-text"><b>${esc(playLabel)}</b><small>${playSub}</small></span></button>` : ''}
-              ${tracker}
               <div class="chip-wrap"><button class="icon-btn more-btn" data-act="toggleMenu" title="More">${icon('more')}</button><div class="chip-menu" hidden>${menu}</div></div>
             </div>
           </div>
@@ -4172,25 +4048,19 @@ const Views = {
       <div class="detail-body">
         <aside class="detail-side">
           ${progressCardHtml}
-          ${anime?titleStoryMarkup(match?.id,about,al?.synopsis):about?`<h3>About</h3><p class="about">${esc(about)}</p>`:''}
+          ${about?`<h3>About</h3><p class="about">${esc(about)}</p>`:''}
           <h3>Details</h3>
           <dl class="details">${details.map(([k, v]) => `<dt>${esc(k)}</dt><dd data-k="${esc(k)}">${esc(v)}</dd>`).join('')}</dl>
-          ${nearCards || match ? `<div id="related-box" ${nearCards ? '' : 'hidden'}><h3>Related</h3><div class="rel-list">${nearCards}</div></div>` : ''}
+          ${nearCards ? `<div id="related-box"><h3>Related</h3><div class="rel-list">${nearCards}</div></div>` : ''}
         </aside>
         <section class="detail-main">
-          ${anime?titleSections(tab,'showTab'):'<div class="library-context-note">Your Jellyfin library · Playback and progress stay in your library</div>'}
-          ${tab === 'episodes' ? episodesTab : `<div id="show-social" class="social-box"><div class="social-sk">${commentSkeleton(4)}</div></div>`}
+          <div class="library-context-note">Playback and progress stay in Jellyfin</div>
+          ${episodesTab}
         </section>
       </div>`;
   },
-  showAfter({ tab = 'episodes' }, rid,{retainedTitle=false}={}) {
+  showAfter() {
     App.paintSelection();
-    if(!retainedTitle||!$('.detail-hero .hero-bg-img.on'))upgradeBackdrop(rid);
-    if(!retainedTitle||$('#title-story')?.dataset.storyReady!=='true')enrichTitleStory(rid).catch(()=>{});
-    if(!retainedTitle||!$('.detail-hero .hero-logo'))showLogo($('.detail-hero .hero-text h1'), App.showAl?.id, App.showCtx?.n,App.showAl?.englishTitle||App.showAl?.title||'');
-    fillMissingThumbs(rid);
-    if ($('#related-box')&&(!retainedTitle||$('#related-box').dataset.relatedReady!=='true')) fillRelated(rid);
-    if ($('#show-social')) fillSocial(tab, rid);
     const f = $('#go-ep');
     if (f) f.onsubmit = (e) => {
       e.preventDefault();
@@ -4209,33 +4079,14 @@ const Views = {
 
   async movie({ id }) {
     const m = await Jellyfin.item(id);
-    let anime = App.isAnime(id);
-    const match = anime ? await Matcher.auto(m, null, 1) : null;
-    if (anime && !match && await App.confirmAnime(m, match)) anime = false;
-    App.matches = await Matcher.all(); App.libIndex = buildLibraryIndex([], {});
-    const [entry, kfull, al] = await Promise.all([
-      match && Tracker.loggedIn() ? Tracker.entry(match.id).catch(() => null) : null,
-      match ? Kitsu.animeFull(match.id).catch(() => null) : null,
-      match && anime ? AniList.details(match.id).catch(() => null) : null,
-    ]);
-    App.showAl = al; // the page's colour and logo
-    const bg = (m.BackdropImageTags?.length ? Jellyfin.img(id, 'Backdrop', { fillWidth: 1920 }) : '') || al?.banner || kfull?.cover || '';
+    const bg = m.BackdropImageTags?.length ? Jellyfin.img(id, 'Backdrop', { fillWidth: 1920 }) : '';
     const pct = m.UserData?.PlayedPercentage, played = m.UserData?.Played;
     const mins = m.RunTimeTicks ? Math.round(m.RunTimeTicks / TICKS / 60) : 0;
     const runtime = mins ? `${Math.floor(mins / 60) ? `${Math.floor(mins / 60)}h ` : ''}${mins % 60}m` : '';
-    const rating = al?.score || kfull?.rating || (m.CommunityRating ? Math.round(m.CommunityRating * 10) : null);
-    const genres = (al?.genres?.length ? al.genres : kfull?.genres?.length ? kfull.genres : m.Genres || []).slice(0, 8);
+    const rating = m.CommunityRating ? Math.round(m.CommunityRating * 10) : null;
+    const genres = (m.Genres || []).slice(0, 8);
     const meta = [rating ? `<span class="pill-rating">★ ${rating}%</span>` : '', 'Movie', esc(m.ProductionYear || ''), esc(runtime), esc(m.OfficialRating || '')].filter(Boolean).join(' · ');
-    const menu = [
-      anime && match ? `<button data-act="link" data-url="${esc(match.url)}">Open on Kitsu</button>` : '',
-      anime ? `<button data-act="fixMatch" data-series="${esc(id)}" data-season="1">${match ? 'Fix Kitsu match' : 'Find on Kitsu'}</button>` : '',
-      !anime && Trakt.loggedIn() ? `<button data-act="traktSync" data-series="${esc(id)}" data-season="1">Send to Trakt</button>` : '',
-      `<button data-act="toggleWatched" data-id="${esc(id)}" data-played="${played ? 1 : 0}">${played ? 'Mark unwatched' : 'Mark watched'}</button>`,
-      ANIME_ONLY ? `<button data-act="setAnime" data-id="${esc(id)}" data-val="0">Use Jellyfin progress only</button>` : anime ? `<button data-act="setAnime" data-id="${esc(id)}" data-val="0">Use Jellyfin progress only</button>` : `<button data-act="setAnime" data-id="${esc(id)}" data-val="1">This is anime (enable episode tracking)</button>`,
-    ].filter(Boolean).join('');
-    const tracker = anime
-      ? (match ? (Tracker.loggedIn() ? statusPicker(match.id, entry?.status, entry?.reconsuming) : '<button class="btn ghost" data-act="goAccount">Sign in to track</button>') : '')
-      : (Trakt.available() && !Trakt.loggedIn() ? '<button class="btn ghost" data-act="traktLogin">Connect Trakt</button>' : '');
+    const menu = `<button data-act="toggleWatched" data-id="${esc(id)}" data-played="${played ? 1 : 0}">${played ? 'Mark unwatched' : 'Mark watched'}</button>`;
     const details = [
       ['Format', 'Movie'], ['Released', m.PremiereDate ? m.PremiereDate.slice(0, 10) : m.ProductionYear], ['Runtime', runtime],
       ['Score', rating ? `${rating}%` : ''], ['Rating', m.OfficialRating || ''], ['Studio', (m.Studios || []).map((x) => x.Name).slice(0, 2).join(', ')],
@@ -4246,14 +4097,13 @@ const Views = {
     return `
       <div class="detail-hero"><div class="hero-bg" style="${bg ? `background-image:url('${esc(bg)}')` : ''}"></div>
         <div class="hero-inner">
-          <div class="hero-poster">${al?.cover || m.ImageTags?.Primary ? `<img src="${esc(al?.cover || Jellyfin.img(id, 'Primary', { fillHeight: 540 }))}" alt="">` : ''}</div>
+          <div class="hero-poster">${m.ImageTags?.Primary ? `<img src="${esc(Jellyfin.img(id, 'Primary', { fillHeight: 540 }))}" alt="">` : ''}</div>
           <div class="hero-text">
             <h1>${esc(m.Name)}</h1>
             <div class="meta-line">${meta}</div>
-            ${genres.length ? `<div class="genre-chips">${genres.map((g) => `<button class="genre" data-act="browseGenre" data-genre="${esc(g)}" data-src="${anime ? 'anime' : 'movie'}">${esc(g)}</button>`).join('')}</div>` : ''}
+            ${genres.length ? `<div class="genre-chips">${genres.map((g) => `<span class="genre">${esc(g)}</span>`).join('')}</div>` : ''}
             <div class="row gap hero-actions">
               <button class="btn primary resume-btn" data-act="playMovie" data-id="${esc(id)}">${icon('play', 'fill')}<span class="resume-text"><b>${pct && !played ? 'Resume' : played ? 'Watch again' : 'Play'}</b><small>${pct && !played ? `${Math.round(pct)}% in` : esc(runtime)}</small></span></button>
-              ${tracker}
               <div class="chip-wrap"><button class="icon-btn more-btn" data-act="toggleMenu" title="More">${icon('more')}</button><div class="chip-menu" hidden>${menu}</div></div>
             </div>
           </div>
@@ -4261,66 +4111,22 @@ const Views = {
       </div>
       <div class="detail-body">
         <aside class="detail-side">
-          <div class="side-card"><div class="row gap"><span class="side-status">${anime && entry ? esc(STATUS_LABELS[entry.status] || entry.status) : esc(status)}</span></div>
+          <div class="side-card"><div class="row gap"><span class="side-status">${esc(status)}</span></div>
             <div class="side-bar"><div style="width:${played ? 100 : Math.round(pct || 0)}%"></div></div>
-            <div class="small muted">${anime ? (match ? `Kitsu: ${esc(match.title)}` : 'No Kitsu match yet — use ⋮ to find it') : Trakt.loggedIn() ? 'Tracking on Trakt' : 'Not tracked'}</div></div>
+            <div class="small muted">Playback and progress stay in Jellyfin</div></div>
           <h3>Details</h3>
           <dl class="details">${details.map(([k, v]) => `<dt>${esc(k)}</dt><dd data-k="${esc(k)}">${esc(v)}</dd>`).join('')}</dl>
         </aside>
         <section class="detail-main">
-          ${m.Overview || kfull?.synopsis ? `<h3 style="margin-top:0">About</h3><p class="about about-scroll">${esc(m.Overview || kfull?.synopsis)}</p>` : ''}
+          ${m.Overview ? `<h3 style="margin-top:0">About</h3><p class="about about-scroll">${esc(m.Overview)}</p>` : ''}
           ${cast.length ? `<h3>Cast</h3><div class="cast">${cast.map((p) => `<div class="person"><span class="avatar">${esc((p.Name || '?').slice(0, 1))}${p.PrimaryImageTag ? `<img loading="lazy" decoding="async" src="${esc(`${Jellyfin.server}/Items/${p.Id}/Images/Primary?fillHeight=120&quality=90`)}" alt="">` : ''}</span><div><div class="p-name">${esc(p.Name)}</div><div class="small muted">${esc(p.Role || '')}</div></div></div>`).join('')}</div>` : ''}
         </section>
       </div>`;
   },
 
-  async animation({ id }, rid) {
-    let show;
-    try { show = await AnimationCatalog.details(id); }
-    catch { return '<div class="page"><div class="empty">Animation details are temporarily unavailable. <button class="btn ghost" data-act="retry">Try again</button></div></div>'; }
-    if (App.stale(rid)) return '';
-    const library = (App.allItems || []).filter(item => item.Type === 'Series' && (
-      (show.imdb && String(item.ProviderIds?.Imdb) === String(show.imdb)) ||
-      (show.tvdb && String(item.ProviderIds?.Tvdb) === String(show.tvdb))));
-    const groups = new Map();
-    for (const episode of show.episodes || []) {
-      if (!groups.has(episode.season)) groups.set(episode.season, []);
-      groups.get(episode.season).push(episode);
-    }
-    const seasons = [...groups.keys()].sort((a,b) => (a || Infinity) - (b || Infinity));
-    return `<div class="page">
-      <button class="btn ghost sm" data-act="back">← Search results</button>
-      <div class="hero"><div class="hero-inner">
-        <div class="hero-poster">${show.poster ? `<img src="${esc(show.poster)}" alt="">` : ''}</div>
-        <div class="hero-text"><h1>${esc(show.name)}</h1>
-          <div class="meta">${esc(['Animation', show.year, show.channel].filter(Boolean).join(' · '))}</div>
-        <div class="search-playback-label">${show.official ? 'Official site link' : 'Episode guide'}</div>
-          <p class="overview">${esc(show.synopsis)}</p>
-          <div class="row gap">
-            ${library.length === 1 ? `<button class="btn primary" data-act="series" data-id="${esc(library[0].Id)}">Watch in Jellyfin</button>` : ''}
-            ${show.official ? `<button class="btn ${library.length === 1 ? 'ghost' : 'primary'}" data-act="link" data-url="${esc(show.official)}">${esc(show.channel ? 'Open ' + show.channel : 'Open official site')}</button>` : '<span class="muted">No official watch link listed.</span>'}
-          </div>
-        </div>
-      </div></div>
-      <h2>Episodes</h2>
-      ${show.episodes === null ? '<p>Couldn’t load episodes. <button class="btn ghost sm" data-act="retry">Try again</button></p>' : ''}
-      ${show.episodes?.length === 0 ? '<p>No episodes listed yet.</p>' : ''}
-      ${seasons.map((season,index) => `<details class="side-card" ${index === 0 ? 'open' : ''}>
-        <summary>${season ? 'Season ' + season : 'Specials'}</summary>
-        <div class="ep-list">${groups.get(season).map(episode => `<article class="ep">
-          <div class="thumb">${episode.image ? `<img src="${esc(episode.image)}" loading="lazy" alt="">` : ''}</div>
-          <div class="ep-info"><div class="ep-num">${esc([season && episode.number ? 'Episode ' + episode.number : '', episode.date].filter(Boolean).join(' · '))}</div>
-          <div class="ep-title">${esc(episode.name)}</div><div class="ep-overview">${esc(episode.summary)}</div></div>
-        </article>`).join('')}</div>
-      </details>`).join('')}
-    </div>`;
-  },
-
   async media({ id }) {
     const x = App.traktCache?.[id];
     if (!x) return '<div class="page"><div class="empty">That title isn’t loaded anymore. Try searching for it.</div></div>';
-    const requested = await Requests.has(x.id);
-    const lib = App.findByIds(x.ids, x.title, x.year, x.kind);
     return `
       <div class="hero"><div class="hero-bg" style="${x.cover || x.poster ? `background-image:url('${esc(x.cover || x.poster)}')` : ''}"></div>
         <div class="hero-inner">
@@ -4331,9 +4137,6 @@ const Views = {
             <div class="meta">${[x.kind === 'movie' ? 'Movie' : 'TV show', x.year, x.rating ? `★ ${x.rating}%` : '', (x.genres || []).slice(0, 3).map((g) => g.replace(/(^|-)\w/g, (c) => c.toUpperCase()).replace(/-/g, ' ')).join(', ')].filter(Boolean).map((v) => `<span>${esc(v)}</span>`).join('')}</div>
             <p class="overview">${esc(x.synopsis)}</p>
             <div class="row gap">
-              ${lib ? `<button class="btn primary" data-act="series" data-id="${esc(lib.Id)}">▶ Watch in library</button>`
-                : !Requests.enabled() ? '' : requested ? '<button class="btn done" disabled>✓ Requested</button>'
-                : `<button class="btn primary" data-act="request" data-id="${esc(x.id)}">＋ Request</button>`}
               <button class="btn ghost" data-act="link" data-url="${esc(x.url)}">Open on Trakt</button>
             </div>
           </div>
@@ -4345,10 +4148,10 @@ const Views = {
   // with AniList art and episodes streamed from the chosen server. Episode names/thumbnails fill in from Kitsu.
   async anime({ id, tab = 'episodes', range, snapshot }, rid) {
     const values = snapshot || (typeof TitleReads!=='undefined'?await TitleReads.read(id,rid):await Promise.all([
-      Kitsu.animeFull(id).catch(() => Kitsu.anime(id)), Requests.has(id), trackingEntryState(id), AniList.details(id).catch(() => null),
+      Kitsu.animeFull(id).catch(() => Kitsu.anime(id)), false, trackingEntryState(id), AniList.details(id).catch(() => null),
     ]));
     if (App.stale(rid)) return '';
-    const [a, requested, entryState, al]=values;
+    const [a, , entryState, al]=values;
     App.remoteEpisodeSnapshot={id,range,values};
     const {entry,error:entryError}=entryState;
     const edition = Kitsu.combinedEpisodeEdition(a, al);
@@ -4424,8 +4227,7 @@ const Views = {
       ? `<button class="btn primary resume-btn" data-act="series" data-id="${esc(inLib.Id)}">${icon('play', 'fill')}<span class="resume-text"><b>Watch in library</b><small>Jellyfin</small></span></button>`
       : nextEpNum ? `<button class="btn primary resume-btn" data-act="playRemote" data-title="${esc(a.title)}" data-ep="${nextEpNum}" data-kitsu="${esc(a.id)}">${icon('play', 'fill')}<span class="resume-text"><b>${watchedEps ? 'Continue' : 'Play'} Episode ${nextEpNum}</b><small><span class="hero-srv">${esc(shortServerName(remServer))}</span> · ${audioMode.toUpperCase()}</small></span></button>` : '';
     const menu = `<button data-act="link" data-url="${esc(a.url)}">Open on Kitsu</button>`
-      + (al?.id ? `<button data-act="link" data-url="https://anilist.co/anime/${esc(al.id)}">Open on AniList</button>` : '')
-      + (Requests.enabled() && !inLib && !requested ? `<button data-act="request" data-id="${esc(a.id)}">Request it for the library</button>` : '');
+      + (al?.id ? `<button data-act="link" data-url="https://anilist.co/anime/${esc(al.id)}">Open on AniList</button>` : '');
     const actionBar = `<div class="ep-actionbar">
         <div class="chip-wrap"><button class="server-pill" data-act="toggleMenu" title="Where episodes play from">${getServerLabel(remServer, false)}<span class="caret">▾</span></button>${renderWatchOnMenu(remServer, false)}</div>
         ${titleAudioPicker(audioMode,'remoteSubDub',a.id)}
@@ -4461,7 +4263,6 @@ const Views = {
             <div class="row gap hero-actions">
               ${playBtn}
               ${entryError?.pending ? '<button class="btn ghost" disabled aria-busy="true">Checking your list…</button>' : entryError ? '<button class="btn ghost" data-list-retry data-act="retryListEntry">Retry list lookup</button>' : editable ? statusPicker(a.id, entry?.status, entry?.reconsuming) : '<button class="btn ghost" data-act="goAccount">Sign in to track</button>'}
-              ${!inLib && requested ? '<button class="status-btn" disabled>✓ Requested</button>' : ''}
               <div class="chip-wrap"><button class="icon-btn more-btn" data-act="toggleMenu" title="More">${icon('more')}</button><div class="chip-menu right" hidden>${menu}</div></div>
             </div>
           </div>
@@ -5009,9 +4810,8 @@ const Views = {
     const f = App.params.f || {};
     const grid = $('#b-grid'), more = $('#b-more');
     let offset = 0, page = 1, total = null, done = false, loading = false, shown = 0;
-    const reqs = new Set((await Requests.list()).map((r) => r.kitsuId));
     const card = (x) => {
-      const lib = x.kind === 'anime' ? App.libIndex?.find(x) : App.findByIds(x.ids, x.title, x.year, x.kind);
+      const lib = x.kind === 'anime' ? App.libIndex?.find(x) : null;
       if (f.hideWatched && lib?.UserData?.Played) return '';
       if (x.kind !== 'anime') App.traktCache = { ...(App.traktCache || {}), [x.id]: x };
       const act = lib ? ['series', lib.Id] : x.kind === 'anime' ? ['anime', x.id] : ['media', x.id];
@@ -5019,7 +4819,7 @@ const Views = {
       shown++;
       return `<button class="card hover-card" data-act="${act[0]}" data-id="${esc(act[1])}" ${x.titles ? `data-titles="${esc(JSON.stringify(x.titles))}"` : ''}>
         <div class="poster">${x.poster ? `<img loading="lazy" decoding="async" src="${esc(x.poster)}" alt="">` : `<div class="ph">◆</div>`}
-          ${lib ? '<span class="badge in">In library</span>' : reqs.has(x.id) ? '<span class="badge req">Requested</span>' : ''}
+          ${lib ? '<span class="badge in">In library</span>' : ''}
           ${x.rating ? `<span class="badge right rating">★ ${x.rating}%</span>` : src === 'anime' ? `<span class="badge right rating" data-rate="${esc(x.id)}" hidden></span>` : ''}
           <div class="hover-info"><span class="hover-play">${lib ? '▶' : '＋'}</span><div class="hover-meta">${esc(meta)}</div><div class="hover-syn">${esc(x.synopsis || '')}</div></div></div>
         <div class="card-title">${esc(x.title)}</div>
@@ -5095,14 +4895,12 @@ const Views = {
       <section class="search-result-section" aria-label="Search results">
         <div class="grid" id="s-grid">${posterSkeleton(12)}</div>
       </section>
-      <section class="search-result-section" id="s-animation-exact" hidden></section>
     </div>`;
   },
   async searchAfter({ q }, rid) {
     q = (q || '').trim();
     if (q.length < 2) return;
     const f = (App.params.f ||= {});delete f.inLibrary;
-    const animationMatches = AnimationCatalog.prefixSearch(q).catch(() => []);
     // Gather results: Kitsu (anime), Trakt (movies & TV), plus matching items already in your library.
     let anime = [], tv = [], catalogError=null;
     const queryKey = norm(q);
@@ -5119,38 +4917,18 @@ const Views = {
       Kitsu.searchWithGenres(q, 20).then((r) => { anime = searchAnime(r); }).catch(() => Kitsu.search(q, 20).then((r) => { anime = searchAnime(r); }).catch(error => {catalogError=error;})),
       Trakt.search(q, 20).then((r) => { tv = r.filter((x) => !x.genres.includes('anime')); }).catch(() => {}),
     ]);
-    animationMatches.then(results => {
-      if (App.stale(rid)) return;
-      const shows = AnimationCatalog.withoutAnimeDuplicates(results, anime);
-      if (!shows.length) return;
-      const section = $('#s-animation-exact');
-      if (!section) return;
-      section.innerHTML = `<h2>Related animation</h2><p class="search-guide-description">Episode guides and official links. Playback may be available through Jellyfin if the title is in your library.</p><div class="grid">${shows.map(show => `<button class="card" data-act="animationTitle" data-id="${show.id}">
-        <div class="poster">${show.poster ? `<img src="${esc(show.poster)}" loading="lazy" alt="">` : '<div class="ph">◆</div>'}</div>
-        <div class="card-title">${esc(show.name)}</div><div class="card-sub">${esc(['Animation', show.year, show.channel].filter(Boolean).join(' · '))}</div>
-        <div class="search-playback-label">${show.official ? 'Official site link' : 'Episode guide'}</div>
-      </button>`).join('')}</div>`;
-      section.hidden = false;
-    }).catch(() => {});
     if (App.stale(rid)) return;
-    if(catalogError&&!anime.length){$('#s-grid').innerHTML=`<div class="empty"><b>Couldn’t verify anime results</b><p>${esc(catalogError.message||'The anime catalog is temporarily unavailable.')}</p><button class="btn ghost" data-act="retry">Try again</button></div>`;return;}
     App.traktCache = { ...(App.traktCache || {}), ...Object.fromEntries(tv.map((x) => [x.id, x])) };
     const statusOf = (s) => (/current|returning|production/.test(s || '') ? 'airing' : /finished|ended|canceled|released/.test(s || '') ? 'finished' : /upcoming|unreleased|tba|planned|rumored|post production/.test(s || '') ? 'upcoming' : '');
     const cap = (g) => String(g).replace(/(^|[\s-])\w/g, (c) => c.toUpperCase()).replace(/-/g, ' ');
     const items = [];
-    const seenLib = new Set();
     anime.forEach((a, i) => {
       const lib = App.libIndex?.find(a);
-      if (lib) seenLib.add(lib.Id);
       items.push({ key: a.id, kind: 'anime', subtype: a.subtype, title: a.title, year: Number(a.year) || 0, rating: a.rating, poster: a.poster, genres: (a.genres || []).map(cap), status: statusOf(a.status), lib, order: i * 2, open: lib ? ['series', lib.Id, App.librarySeason(lib, a)] : ['anime', a.id], titles: a.titles });
     });
     tv.forEach((x, i) => {
-      const lib = App.findByIds(x.ids, x.title, x.year, x.kind);
-      if (lib) seenLib.add(lib.Id);
-      items.push({ key: x.id, kind: x.kind, title: x.title, year: Number(x.year) || 0, rating: x.rating, poster: x.poster, genres: (x.genres || []).map(cap), status: statusOf(x.status || ''), lib, order: i * 2 + 1, open: lib ? ['series', lib.Id] : ['media', x.id] });
+      items.push({ key: x.id, kind: x.kind, title: x.title, year: Number(x.year) || 0, rating: x.rating, poster: x.poster, genres: (x.genres || []).map(cap), status: statusOf(x.status || ''), order: i * 2 + 1, open: ['media', x.id] });
     });
-    const nq = norm(q);
-
 
     // Genre chip is built from what came back.
     const genres = [...new Set(items.flatMap((x) => x.genres))].sort();
@@ -5182,7 +4960,9 @@ const Views = {
           <div class="card-sub">${esc([x.kind === 'anime' ? 'Anime' : x.kind === 'movie' ? 'Movie' : 'TV show', x.year || ''].filter(Boolean).join(' · '))}</div>
         </button>`;
         return card;
-      }).join('') : '<div class="empty" style="grid-column:1/-1">Nothing matches these filters.</div>';
+      }).join('') : catalogError
+        ? '<div class="empty" style="grid-column:1/-1">Anime search is temporarily unavailable. <button class="btn ghost" data-act="retry">Try again</button></div>'
+        : '<div class="empty" style="grid-column:1/-1">Nothing matches these filters.</div>';
     };
     const chips = $('#s-chips');
     chips.onclick = (e) => {
@@ -5201,38 +4981,11 @@ const Views = {
     draw();
   },
 
-  async requests() {
-    if (!Requests.enabled()) return `<div class="page"><h1>Library requests</h1><div class="empty">Requests are available when a Jellyfin library is connected.</div></div>`;
-    if (!App.libraryLoadedAt || Date.now() - App.libraryLoadedAt > 120000) await App.refreshLibrary();
-    const list = await Requests.list();
-    const hook = await Requests.webhook();
-    let html = `<div class="page"><div class="page-head"><h1>Requests</h1><span class="muted">Things you've asked to have added</span></div>`;
-    if (!hook) html += `<div class="track-box"><div class="grow"><b>Requests aren't connected yet.</b><div class="small muted">The server owner needs to add a Discord webhook in Settings.</div></div><button class="btn sm" data-act="goSettings">Settings</button></div>`;
-    if (!list.length) return html + '<div class="empty">No requests yet. Search for something and hit “Request”.</div></div>';
-    const rows = list.map((r) => ({ r, lib: App.requestHit(r) }));
-    for (const { r, lib } of rows) if (lib && !r.addedAt) { await Requests.markAdded(r.kitsuId); r.addedAt = Date.now(); }
-    const card = ({ r, lib }) => `<div class="result">
-        ${r.poster ? `<img src="${esc(r.poster)}" alt="">` : '<div class="ph">◆</div>'}
-        <div><h3>${esc(r.title)}</h3><div class="small muted">${esc(r.kind === 'movie' ? 'Movie' : r.kind === 'show' ? 'TV show' : 'Anime')}${r.year ? ` · ${esc(r.year)}` : ''} · requested ${esc(new Date(r.at).toLocaleDateString())}${r.note ? ` · “${esc(r.note)}”` : ''}</div>
-          ${lib ? `<div class="watched" style="margin-top:8px">✓ Added ${esc(new Date(r.addedAt).toLocaleDateString())} · clears from this list after 14 days</div>` : r.addedAt ? '<div class="small muted" style="margin-top:8px">Previously added</div>' : '<div class="small muted" style="margin-top:8px">Waiting to be added</div>'}</div>
-        <div class="result-actions">
-          ${lib ? `<button class="btn primary" data-act="series" data-id="${esc(lib.Id)}">▶ Watch</button>` : ''}
-          <button class="btn ghost" data-act="link" data-url="${esc(r.url)}">${r.kind && r.kind !== 'anime' ? 'Trakt' : 'Kitsu'} ↗</button>
-          <button class="btn ghost" data-act="unrequest" data-id="${esc(r.kitsuId)}">${r.addedAt ? 'Dismiss' : 'Cancel'}</button>
-        </div></div>`;
-    const waiting = rows.filter(({ r }) => !r.addedAt), added = rows.filter(({ r }) => r.addedAt);
-    if (waiting.length) html += `<h2>Waiting</h2><div class="results">${waiting.map(card).join('')}</div>`;
-    if (added.length) html += `<h2>Added to the library</h2><div class="results">${added.map(card).join('')}</div>`;
-    return html + '</div>';
-  },
-
   // The profile page (yours and AniDeck friends') lives in watcher.js.
 
   async settings() {
-    if (Jellyfin.connected() && !App.libraryLoadedAt) await App.refreshLibrary();
     const s = App.settings;
     const cfg = await window.native.config();
-    const hook = (await window.native.get('requestWebhook')) || '';
     const version = await window.native.version();
     let koFiUrl = '';
     try {
@@ -5329,16 +5082,12 @@ const Views = {
         <p class="desc">Preview for text subtitles in the desktop player. Subtitles baked into the video keep their original appearance.</p>
       </div>
 
-      ${Requests.enabled() ? `<div class="set-card"><h3>Requests</h3>
-        <div class="desc">Requests post to a Discord channel through a webhook. Leave blank to use the built-in one (only works on the app owner’s server).</div>
-        <div class="row gap"><input type="url" id="hook" placeholder="https://discord.com/api/webhooks/…" value="${esc(hook)}"><button class="btn" id="hook-save">Save</button><button class="btn ghost" id="hook-test">Test</button></div></div>` : ''}
-
       <div class="set-card"><h3>About</h3>
         <div class="about-build"><img src="brand/mark.svg" alt="" aria-hidden="true"><div><b>AniDeck</b><p>Version ${esc(version)} <span class="about-channel">${cfg.testBuild?'Test build':App.update?.packaged===false?'Development':'Release build'}</span></p>${cfg.testBuild?`<small>Build ${esc(cfg.testBuild)}</small>`:''}</div></div>
         <button class="about-row" id="upd-check">${icon('refresh')}<div class="grow"><b>Check for releases</b><div class="desc" id="upd-status">${esc(updateText(App.update))}</div></div>${icon('chev')}</button>
-        <button class="about-row" id="upd-release" ${App.update.state==='available'?'':'hidden'}>${icon('external')}<div class="grow"><b>View release${App.update.version?' v'+esc(App.update.version):''}</b><div class="desc">Read what’s changed and choose a download on GitHub</div></div>${icon('chev')}</button>
+        <button class="about-row" id="upd-release" ${App.update.state==='available'?'':'hidden'}>${icon('external')}<div class="grow"><b>${App.update.canInstall?'Update now':'View release'}${App.update.version?' v'+esc(App.update.version):''}</b><div class="desc">Install the update or open its release page</div></div>${icon('chev')}</button>
+        <button class="about-row" id="upd-notes" ${App.update.state==='available'&&App.update.canInstall?'':'hidden'}>${icon('external')}<div class="grow"><b>Release notes</b><div class="desc">Open this release on GitHub</div></div>${icon('chev')}</button>
         <button class="about-row" id="wn-open">${icon('spark')}<div class="grow"><b>What’s new</b><div class="desc">Changes in version ${esc(version)}</div></div>${icon('chev')}</button>
-        <button class="about-row" data-act="link" data-url="https://www.tvmaze.com/">${icon('external')}<div class="grow"><b>TVmaze</b><div class="desc">Animation catalog data</div></div>${icon('external')}</button>
         <button class="about-row" data-act="systemChecks">${icon('checkCircle')}<div class="grow"><b>System checks</b><div class="desc">Check saving, catalogs and account connections. Copy a report if something needs attention.</div></div>${icon('chev')}</button>
         <button class="about-row support-row" data-act="link" data-url="${esc(koFiUrl)}" ${koFiUrl ? '' : 'disabled'}>${icon('heart')}<div class="grow"><b>Support AniDeck on Ko-fi</b><div class="desc">${koFiUrl ? 'Help keep AniDeck growing. Thank you for your support.' : 'Support link coming soon'}</div></div>${icon('external')}</button>
         <button class="about-row" data-act="link" data-url="${GITHUB_URL}">${icon('code')}<div class="grow"><b>GitHub</b><div class="desc">${GITHUB_URL.replace('https://', '')}</div></div>${icon('external')}</button>
@@ -5357,7 +5106,7 @@ const Views = {
     const groups = [
       ['Your shelf', ['Appearance', 'Home screen', 'Tracking']],
       ['Watching', ['Playback', 'Subtitles', 'Keyboard']],
-      ['Connections', ['Account', 'Libraries', 'TV', 'Discord', 'Requests']],
+      ['Connections', ['Account', 'Libraries', 'TV', 'Discord']],
       ['App', ['Notifications','About']],
     ];
     $('#set-menu').innerHTML = groups.map(([label, titles]) => `<div class="set-group"><span class="set-group-label">${esc(label)}</span>${titles.map((title) => { const i = cards.findIndex((c) => c.querySelector('h3').textContent === title); return i < 0 ? '' : `<button class="set-tab" data-i="${i}">${esc(title)}</button>`; }).join('')}</div>`).join('');
@@ -5417,23 +5166,12 @@ const Views = {
     $('#wn-open').onclick = () => showWhatsNew();
     if($('#upd-check'))$('#upd-check').onclick=async()=>{
       const button=$('#upd-check'),status=$('#upd-status');button.disabled=true;status.textContent='Checking for updates…';
-      try{const state=await window.native.checkUpdate();App.applyUpdate(state);if(state.state==='available'&&typeof ReleaseNotice!=='undefined')await ReleaseNotice.show(state,{force:true});}
+      try{const state=await window.native.checkUpdate();App.applyUpdate(state);if(state.state==='available'&&!state.canInstall&&typeof ReleaseNotice!=='undefined')await ReleaseNotice.show(state,{force:true});}
       catch(error){if(status.isConnected)status.textContent='Update check failed: '+error.message;}
       finally{if(button.isConnected)button.disabled=false;}
     };
-    if ($('#upd-release')) $('#upd-release').onclick = () => App.openRelease();
-    const valid = (u) => !u || /^https:\/\/(canary\.|ptb\.)?(discord\.com|discordapp\.com)\/api\/webhooks\//.test(u);
-    if ($('#hook-save')) $('#hook-save').onclick = async () => {
-      const u = $('#hook').value.trim();
-      if (!valid(u)) return toast('That doesn’t look like a Discord webhook URL', 'bad');
-      await window.native.set('requestWebhook', u || null); toast('Saved', 'good');
-    };
-    if ($('#hook-test')) $('#hook-test').onclick = async () => {
-      const u = $('#hook').value.trim() || (await window.native.config()).requestWebhook;
-      if (!u || !valid(u)) return toast('Add a Discord webhook URL first', 'bad');
-      try { await http(u, { method: 'POST', json: { username: 'AniDeck Requests', content: `✅ AniDeck requests are connected (test from ${Jellyfin.userName}).` } }); toast('Test sent — check Discord', 'good'); }
-      catch (e) { toast(`Webhook failed: ${e.message}`, 'bad'); }
-    };
+    if ($('#upd-notes')) $('#upd-notes').onclick = () => App.openRelease();
+    if ($('#upd-release')) $('#upd-release').onclick = () => App.update.canInstall ? App.installUpdate() : App.openRelease();
   },
 };
 

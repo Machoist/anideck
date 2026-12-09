@@ -27,7 +27,7 @@ function createReleaseChecker({version,fetch,now=Date.now,onState=()=>{}}){
     const release=await response.json(),tag=String(release?.tag_name||''),candidate=semver.valid(tag);
     if(!candidate||release.draft||release.prerelease||semver.prerelease(candidate))throw Error('Invalid release');
     if(!semver.gt(candidate,current))return publish({state:'latest',checkedAt});
-    return publish({state:'available',checkedAt,version:tag.replace(/^v/,''),url:RELEASES+'/tag/'+encodeURIComponent(tag)});
+    return publish({state:'available',checkedAt,version:tag.replace(/^v/,''),assets:Array.isArray(release.assets)?release.assets.map(asset=>asset?.name):[],url:RELEASES+'/tag/'+encodeURIComponent(tag)});
    }catch{
     const checkedAt=now();cacheUntil=retryAt=checkedAt+5*60000;
     return publish({state:'error',checkedAt,retryAt,message:'Couldn’t check GitHub. Check your connection and try again later.'});
