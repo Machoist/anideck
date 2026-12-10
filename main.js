@@ -49,21 +49,33 @@ const dataDir = () => app.getPath('userData');
 const STORE_FILE = () => path.join(dataDir(), 'store.json');
 const SECRETS_FILE = () => path.join(dataDir(), 'secrets.json');
 
+// The lock follows the profile path, so separate development and smoke profiles can still run.
+if (!app.requestSingleInstanceLock()) app.exit(0);
+
 function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
 }
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(value, null, 2));
+  const pending = file + '.' + crypto.randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(pending, JSON.stringify(value, null, 2), { mode: 0o600, flag: 'wx' });
+    fs.renameSync(pending, file);
+  } finally {
+    fs.rmSync(pending, { force: true });
+  }
 }
 
 // Automated UI fixtures must never connect to the real Discord profile.
 function discordApplicationId(){return smokeTest?'':readJson(CONFIG_FILE,{}).discordClientId||'';}
 
 // ---------- plain settings store ----------
-let store = null;
-const getStore = () => (store ??= readJson(STORE_FILE(), {}));
-const saveStore = () => writeJson(STORE_FILE(), getStore());
+const getStore = () => readJson(STORE_FILE(), {});
+function updateStore(change) {
+  const settings = getStore();
+  change(settings);
+  writeJson(STORE_FILE(), settings);
+}
 
 // ---------- encrypted secrets (login tokens) ----------
 function readSecret(key) {
@@ -90,6 +102,11 @@ function writeSecret(key, value) {
 // ---------- window ----------
 const discordPresence=new (require('./src/discord-presence-native.cjs').DiscordPresenceClient)();
 let mainWin = null; // the app window (hidden helper windows for streams are separate)
+app.on('second-instance', () => {
+  if (!mainWin || mainWin.isDestroyed() || smokeTest) return;
+  if (mainWin.isMinimized()) mainWin.restore();
+  if (mainWin.isVisible()) mainWin.focus();
+});
 function createWindow() {
   const bounds = getStore().windowBounds || { width: 1360, height: 860 };
   const win = new BrowserWindow({
@@ -124,9 +141,10 @@ function createWindow() {
 
   const remember = () => {
     if (win.isDestroyed()) return;
-    getStore().windowMaximized = win.isMaximized();
-    if (!win.isMaximized() && !win.isFullScreen()) getStore().windowBounds = win.getBounds();
-    saveStore();
+    updateStore(settings => {
+      settings.windowMaximized = win.isMaximized();
+      if (!settings.windowMaximized && !win.isFullScreen()) settings.windowBounds = win.getBounds();
+    });
   };
   win.on('resized', remember);
   win.on('moved', remember);
@@ -767,8 +785,10 @@ function createWindow() {
 ipcMain.handle('config:get', () => ({...readJson(CONFIG_FILE, {}),...(readJson(path.join(__dirname,'package.json'),{}).testBuild?{testBuild:readJson(path.join(__dirname,'package.json'),{}).testBuild}:{})}));
 ipcMain.handle('store:get', (_e, key) => getStore()[key]);
 ipcMain.handle('store:set', (_e, key, value) => {
-  if (value === undefined || value === null) delete getStore()[key]; else getStore()[key] = value;
-  saveStore();
+  updateStore(settings => {
+    if (value === undefined || value === null) delete settings[key];
+    else settings[key] = value;
+  });
   if(key==='settings')discordPresence.configure(value||{},discordApplicationId());
   return true;
 });
