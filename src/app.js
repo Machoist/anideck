@@ -264,7 +264,7 @@ const App = {
   },
 
   jellyfinLogin() {
-    this.modal(`<h2>Connect a Jellyfin library</h2><p class="muted">Optional. Add your own Jellyfin media server. AniList, Kitsu, and streaming work without it.</p><form id="jellyfin-connect" class="jellyfin-connect"><label>Jellyfin server address<input id="j-server" value="${esc(Jellyfin.remoteServer || '')}" placeholder="https://jellyfin.example.com" required></label><label>Jellyfin username<input id="j-user" autocomplete="username" required></label><label>Jellyfin password<input id="j-pass" type="password" autocomplete="current-password"></label><p id="j-error" class="error" hidden></p><div class="row gap"><button class="btn primary" id="j-connect">Connect library</button><button type="button" class="btn ghost" id="j-cancel">Cancel</button></div></form>`);
+    this.modal(`<h2>Connect a Jellyfin library</h2><p class="muted">Optional. Add your own Jellyfin media server. AniList, Kitsu, and streaming work without it.</p><form id="jellyfin-connect" class="jellyfin-connect" autocomplete="off"><label>Jellyfin server address<input id="j-server" type="text" inputmode="url" spellcheck="false" required></label><label>Jellyfin username<input id="j-user" type="text" spellcheck="false" required></label><label>Jellyfin password<input id="j-pass" type="password" autocomplete="current-password"></label><p id="j-error" class="error" hidden></p><div class="row gap"><button class="btn primary" id="j-connect">Connect library</button><button type="button" class="btn ghost" id="j-cancel">Cancel</button></div></form>`);
     $('#j-cancel').onclick = () => this.closeModal();
     $('#jellyfin-connect').onsubmit = async event => {
       event.preventDefault(); const button = $('#j-connect'), error = $('#j-error');

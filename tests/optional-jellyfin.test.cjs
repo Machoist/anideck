@@ -71,18 +71,16 @@ test('disconnected library after-render does not bind missing controls',()=>{
  const after=vm.runInNewContext('({'+app.slice(start,end)+'\n}}).libraryAfter',{Jellyfin:{connected:()=>false},$:()=>null});assert.doesNotThrow(()=>after());
 });
 
-test('Jellyfin connection form uses a generic example and only prefills a saved server', () => {
-  const Jellyfin = { remoteServer: '' };
+test('Jellyfin connection fields start empty and use the shared input styling', () => {
   const element = { focus() {} };
   let html;
-  const connect = method('jellyfinLogin', { Jellyfin, esc: String, $: () => element });
-  const instance = { config: { jellyfinUrl: 'https://private.example.org' }, modal: value => { html = value; } };
-  connect.call(instance);
-  assert.match(html, /id="j-server" value="" placeholder="https:\/\/jellyfin\.example\.com"/);
-  assert.doesNotMatch(html, /private\.example\.org/);
-  Jellyfin.remoteServer = 'https://saved.example.org';
-  connect.call(instance);
-  assert.match(html, /value="https:\/\/saved\.example\.org"/);
+  const connect = method('jellyfinLogin', { Jellyfin: { remoteServer: 'https://saved.example.org' }, $: () => element });
+  connect.call({ config: { jellyfinUrl: 'https://private.example.org' }, modal: value => { html = value; } });
+  assert.match(html, /<form[^>]+autocomplete="off"/);
+  assert.match(html, /<input id="j-server" type="text" inputmode="url"/);
+  assert.match(html, /<input id="j-user" type="text"/);
+  assert.match(html, /<input id="j-pass" type="password"/);
+  assert.doesNotMatch(html, /(?:value|placeholder)="[^"]*"|(?:saved|private)\.example\.org/);
 });
 
 
