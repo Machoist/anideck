@@ -32,8 +32,8 @@ function serverSwitchFixture(){
  const loads=[];
  let pauses=0;
  Object.assign(p,{
-  ctx:{episode},el:{hidden:false},server:'anikoto',loadSeq:1,
-  video:{currentTime:42,paused:true,pause(){pauses++;}},
+  ctx:{episode,remoteOnly:true},el:{hidden:false},server:'anikoto',loadSeq:1,
+  video:{currentTime:42,paused:true,readyState:2,pause(){pauses++;}},
   buildServerMenu(){},osd(){},serverName:id=>id,resolveRemote:()=>resolution.promise,
   load(ep,options){this.loadSeq++;loads.push({ep,options});loadStarted.resolve();return startup.promise;},
  });
@@ -66,6 +66,19 @@ test('a completed server switch restores pause and position on its own load only
   if(superseded)p.load({Id:'two'},{});
   startup.resolve();
   await switching;
-  assert.equal(pauses(),superseded?0:1);
+  assert.equal(loads[0].options.startPaused,true);
+  assert.equal(pauses(),0);
  }
+});
+
+test('switching away from a failed stream starts the replacement',async()=>{
+ const {p,resolution,startup,loadStarted,loads}=serverSwitchFixture();
+ p.video.readyState=0;
+ p.video.error={code:4};
+ const switching=p.switchServer('hianime');
+ resolution.resolve({streamUrl:'https://media.test/new.m3u8'});
+ await loadStarted.promise;
+ startup.resolve();
+ await switching;
+ assert.equal(loads[0].options.startPaused,false);
 });

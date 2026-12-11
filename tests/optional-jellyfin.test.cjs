@@ -1,6 +1,6 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const app=fs.readFileSync(path.join(__dirname,'../src/app.js'),'utf8'),api=fs.readFileSync(path.join(__dirname,'../src/api.js'),'utf8');
-function method(name,context){const start=app.indexOf(`  async ${name}(`)>=0?app.indexOf(`  async ${name}(`):app.indexOf(`  ${name}(`);assert(start>=0,name);const end=app.indexOf('\n  },',start);return vm.runInNewContext('({'+app.slice(start,end)+'\n}}).'+name,context);}
+function method(name,context){const start=name==='show'?app.indexOf('  async show({ id, season, range }'):app.indexOf(`  async ${name}(`)>=0?app.indexOf(`  async ${name}(`):app.indexOf(`  ${name}(`);assert(start>=0,name);const end=app.indexOf('\n  },',start);return vm.runInNewContext('({'+app.slice(start,end)+'\n}}).'+name,context);}
 function jellyfin(context){return vm.runInNewContext(api.slice(api.indexOf('const Jellyfin = {'),api.indexOf('/* ================================ KITSU'))+'\nJellyfin',context);}
 test('startup restores either tracker without requiring Jellyfin; a fresh install opens onboarding',async()=>{
  for(const tracked of [true,false]){
@@ -30,14 +30,17 @@ test('Jellyfin authentication is allowed before a session while disconnected lib
  await jf.login('http://jellyfin','Viewer','password');assert.equal(jf.connected(),true);assert.equal(stored.jellyfinToken,'token');assert(calls.includes('http://jellyfin/Users/AuthenticateByName'));
  await jf.logout();assert.equal(jf.connected(),false);assert.equal(jf.server,'');assert.equal(jf.userName,'');
 });
-test('request history, sending, and navigation are available only with a connected Jellyfin library',async()=>{
- let connected=false,reads=0,sends=0;
- const ctx={Jellyfin:{connected:()=>connected},App:{libraries:[]},window:{native:{get:async()=>{reads++;return [{kitsuId:'1'}]},config:async()=>{sends++;return {}}}}};
- const requests=vm.runInNewContext(api.slice(api.indexOf('const Requests = {'),api.indexOf('/* ================================ MATCHING'))+'\nRequests',ctx);
- assert.equal(requests.enabled(),false);assert.equal((await requests.list()).length,0);await assert.rejects(requests.send({id:1}),/Connect a Jellyfin/);assert.equal(reads,0);assert.equal(sends,0);
- connected=true;assert.equal(requests.enabled(),false);ctx.App.libraries.push({Id:'library'});assert.equal(requests.enabled(),true);assert.equal((await requests.list()).length,1);
- const nav={};const build=method('buildNav',{Tracker:{loggedIn:()=>false},$:()=>nav,icon:()=>'',Requests:requests,Jellyfin:ctx.Jellyfin});build.call({markNav(){}});assert(nav.innerHTML.includes('data-view="requests"'));assert(nav.innerHTML.includes('data-view="library"'));
- connected=false;build.call({markNav(){}});assert(!nav.innerHTML.includes('data-view="requests"'));assert(!nav.innerHTML.includes('data-view="library"'));
+test('My library is the only Jellyfin destination and appears after connecting',()=>{
+ let connected=false;
+ const nav={};
+ const build=method('buildNav',{Tracker:{loggedIn:()=>false},$:()=>nav,icon:()=>'',Jellyfin:{connected:()=>connected}});
+ for(const state of [false,true]){
+  connected=state;build.call({markNav(){}});
+  assert.equal(nav.innerHTML.includes('data-view="library"'),state);
+  assert.doesNotMatch(nav.innerHTML,/data-view="requests"/);
+ }
+ assert.match(nav.innerHTML,/My library/);
+ assert.doesNotMatch(api,/const Requests =|requestWebhook/);
 });
 test('Account labels distinguish the optional Jellyfin library and its local server address',async()=>{
  let connected=false;
@@ -45,7 +48,7 @@ test('Account labels distinguish the optional Jellyfin library and its local ser
  const ctx={App:{settings:{},libraries:[],items:{},update:{},libraryMode:()=> 'auto',async refreshLibrary(){refreshes++; this.libraries=[{Id:'1',Name:'Fixture library'}];this.libraryLoadedAt=1;}},window:{native:{config:async()=>({}),get:async()=>'',version:async()=> 'test'}},Tracker:{name:'AniList'},Jellyfin:{connected:()=>connected,userName:'Viewer',server:'http://jellyfin'},Requests:{enabled:()=>connected},ACCENTS:{},KEY_ACTIONS:[],CHANGELOG:[{v:'test'}],GITHUB_URL:'https://example.com',icon:()=>'',esc:x=>String(x??''),trackerRows:()=>'',accountProfileCard:()=>'',shuffleLabel:()=>'',updateText:()=>''};
  vm.runInNewContext(app.slice(app.indexOf('function spotlightDuration('),app.indexOf('function queueArtworkScore(')),ctx);
  const render=method('settings',ctx);let html=await render();assert(html.includes('Jellyfin library'));assert(html.includes('data-act="jellyLogin"'));assert(!html.includes('id="lan"'));assert(!html.includes('<h3>Requests</h3>'));
- connected=true;html=await render();assert(html.includes('Jellyfin home network address'));assert(html.includes('This only affects Jellyfin library playback'));assert(html.includes('data-act="jellyLogout"'));assert(html.includes('<h3>Requests</h3>'));assert.equal(refreshes,1);assert.match(html,/Fixture library/);assert.doesNotMatch(html,/Only anime gets Kitsu tracking|No libraries found/);
+ connected=true;await ctx.App.refreshLibrary();html=await render();assert(html.includes('Jellyfin home network address'));assert(html.includes('This only affects Jellyfin library playback'));assert(html.includes('data-act="jellyLogout"'));assert(!html.includes('<h3>Requests</h3>'));assert.equal(refreshes,1);assert.match(html,/Fixture library/);assert.doesNotMatch(html,/Only anime gets Kitsu tracking|No libraries found/);
 });
 test('Kitsu sign-in also finishes onboarding without asking for Jellyfin',async()=>{
  const elements=Object.fromEntries(['k-user','k-pass','k-go','k-err','k-cancel','k-new','kitsu-form','login'].map(id=>[id,{value:'value',hidden:false,focus(){}}]));
@@ -68,44 +71,51 @@ test('disconnected library after-render does not bind missing controls',()=>{
  const after=vm.runInNewContext('({'+app.slice(start,end)+'\n}}).libraryAfter',{Jellyfin:{connected:()=>false},$:()=>null});assert.doesNotThrow(()=>after());
 });
 
-test('Jellyfin connection form uses a generic example and only prefills a saved server', () => {
-  const Jellyfin = { remoteServer: '' };
+test('Jellyfin connection fields start empty and use the shared input styling', () => {
   const element = { focus() {} };
   let html;
-  const connect = method('jellyfinLogin', { Jellyfin, esc: String, $: () => element });
-  const instance = { config: { jellyfinUrl: 'https://private.example.org' }, modal: value => { html = value; } };
-  connect.call(instance);
-  assert.match(html, /id="j-server" value="" placeholder="https:\/\/jellyfin\.example\.com"/);
-  assert.doesNotMatch(html, /private\.example\.org/);
-  Jellyfin.remoteServer = 'https://saved.example.org';
-  connect.call(instance);
-  assert.match(html, /value="https:\/\/saved\.example\.org"/);
+  const connect = method('jellyfinLogin', { Jellyfin: { remoteServer: 'https://saved.example.org' }, $: () => element });
+  connect.call({ config: { jellyfinUrl: 'https://private.example.org' }, modal: value => { html = value; } });
+  assert.match(html, /<form[^>]+autocomplete="off"/);
+  assert.match(html, /<input id="j-server" type="text" inputmode="url"/);
+  assert.match(html, /<input id="j-user" type="text"/);
+  assert.match(html, /<input id="j-pass" type="password"/);
+  assert.doesNotMatch(html, /(?:value|placeholder)="[^"]*"|(?:saved|private)\.example\.org/);
 });
 
-test('Requests refreshes stale library data and keeps fulfilled requests out of Waiting', async () => {
-  const entries = [
-    { kitsuId: 'new', title: 'New arrival', at: 1 },
-    { kitsuId: 'old', title: 'Previously fulfilled', at: 1, addedAt: 2 },
-    { kitsuId: 'pending', title: 'Still pending', at: 1 },
-  ];
-  let refreshed = false;
-  const marked = [];
-  const render = method('requests', {
-    Requests: {
-      enabled: () => true,
-      list: async () => entries,
-      webhook: async () => 'configured',
-      markAdded: async id => { marked.push(id); },
-    },
-    App: { refreshLibrary: async () => { refreshed = true; }, requestHit: row => refreshed && row.kitsuId === 'new' ? { Id: 'library-item' } : null },
-    esc: value => String(value ?? ''),
-  });
 
-  const html = await render.call({});
-  const [waiting, added] = html.split('<h2>Added to the library</h2>');
-  assert.deepEqual(marked, ['new']);
-  assert.match(waiting, /<h2>Waiting<\/h2>[\s\S]*Still pending/);
-  assert.doesNotMatch(waiting, /New arrival|Previously fulfilled/);
-  assert.match(added, /New arrival[\s\S]*Previously fulfilled/);
-  assert.doesNotMatch(added, /Waiting to be added/);
+test('library detail uses Jellyfin metadata and watched status without contacting public services',async()=>{
+ const title={Name:'Private Title',Id:'series',Overview:'Local description',Genres:['Anime']};
+ const episode={Id:'episode',Name:'Local episode',IndexNumber:1,UserData:{Played:true}};
+ const untouched=new Proxy({},{get(){assert.fail('Library detail accessed a public service');}});
+ const ctx={
+  Jellyfin:{connected:()=>true,item:async()=>title,seasons:async()=>[{Id:'season',IndexNumber:1}],episodes:async()=>[episode]},
+  App:{stale:()=>false,settings:{},isAnime:()=>true},AniList:untouched,Kitsu:untouched,Tracker:untouched,Trakt:untouched,Matcher:untouched,
+  entryTitle:({item})=>item.Name,metaLine:()=>'',progressCard:({num})=>String(num),
+  getServerLabel:()=>'Jellyfin',titleAudioPicker:()=>'',epSortLink:()=>'',esc:String,icon:()=>'',
+ };
+ const show=await method('show',ctx)({id:'series'},1);
+ const movie=await method('movie',ctx)({id:'series'});
+ assert.match(show,/Local episode/);
+ for(const html of [show,movie]){
+  assert.match(html,/Private Title/);
+  assert.match(html,/Playback and progress stay in Jellyfin/);
+  assert.doesNotMatch(html,/data-act="(?:epDiscuss|fixMatch|traktSync|setKStatus)"/);
+ }
 });
+
+test('Jellyfin watched progress stays in Jellyfin',async()=>{
+ const player=fs.readFileSync(path.join(__dirname,'../src/player.js'),'utf8');
+ const start=player.indexOf('  async markWatched() {'),end=player.indexOf('\n  },',start);
+ const writes=[];
+ const mark=vm.runInNewContext('({'+player.slice(start,end)+'\n}}).markWatched',{
+  Jellyfin:{connected:()=>true,markPlayed:async id=>writes.push(id)},
+  Tracker:new Proxy({},{get(){assert.fail('Library playback accessed a tracker');}}),
+  window:{native:{get(){assert.fail('Library playback read the public activity log');}}},
+ });
+ const episode={Id:'episode'};
+ await mark.call({ctx:{episode,remoteOnly:false}});
+ assert.equal(episode.UserData.Played,true);
+ assert.deepEqual(writes,['episode']);
+});
+

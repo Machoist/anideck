@@ -2,11 +2,14 @@ name: Mac test build
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   mac-test:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: macOS ${{ matrix.arch }}
     strategy:
       fail-fast: false
@@ -31,6 +34,8 @@ jobs:
       - run: npm ci
       - run: npm test
       - name: Build ad-hoc signed test app (not published)
+        env:
+          CSC_FOR_PULL_REQUEST: 'true'
         run: npx electron-builder --mac zip --${{ matrix.arch }} --publish never --config.mac.sign=./scripts/sign-mac-test.cjs --config.mac.notarize=false --config.extraMetadata.testBuild="mac-${{ matrix.arch }}-${{ github.run_number }}-${{ github.sha }}"
       - name: Audit packaged runtime and public config
         run: node scripts/audit-package.cjs "dist/${{ matrix.folder }}"

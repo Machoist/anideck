@@ -49,21 +49,33 @@ const dataDir = () => app.getPath('userData');
 const STORE_FILE = () => path.join(dataDir(), 'store.json');
 const SECRETS_FILE = () => path.join(dataDir(), 'secrets.json');
 
+// The lock follows the profile path, so separate development and smoke profiles can still run.
+if (!app.requestSingleInstanceLock()) app.exit(0);
+
 function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
 }
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(value, null, 2));
+  const pending = file + '.' + crypto.randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(pending, JSON.stringify(value, null, 2), { mode: 0o600, flag: 'wx' });
+    fs.renameSync(pending, file);
+  } finally {
+    fs.rmSync(pending, { force: true });
+  }
 }
 
 // Automated UI fixtures must never connect to the real Discord profile.
 function discordApplicationId(){return smokeTest?'':readJson(CONFIG_FILE,{}).discordClientId||'';}
 
 // ---------- plain settings store ----------
-let store = null;
-const getStore = () => (store ??= readJson(STORE_FILE(), {}));
-const saveStore = () => writeJson(STORE_FILE(), getStore());
+const getStore = () => readJson(STORE_FILE(), {});
+function updateStore(change) {
+  const settings = getStore();
+  change(settings);
+  writeJson(STORE_FILE(), settings);
+}
 
 // ---------- encrypted secrets (login tokens) ----------
 function readSecret(key) {
@@ -90,6 +102,11 @@ function writeSecret(key, value) {
 // ---------- window ----------
 const discordPresence=new (require('./src/discord-presence-native.cjs').DiscordPresenceClient)();
 let mainWin = null; // the app window (hidden helper windows for streams are separate)
+app.on('second-instance', () => {
+  if (!mainWin || mainWin.isDestroyed() || smokeTest) return;
+  if (mainWin.isMinimized()) mainWin.restore();
+  if (mainWin.isVisible()) mainWin.focus();
+});
 function createWindow() {
   const bounds = getStore().windowBounds || { width: 1360, height: 860 };
   const win = new BrowserWindow({
@@ -124,9 +141,10 @@ function createWindow() {
 
   const remember = () => {
     if (win.isDestroyed()) return;
-    getStore().windowMaximized = win.isMaximized();
-    if (!win.isMaximized() && !win.isFullScreen()) getStore().windowBounds = win.getBounds();
-    saveStore();
+    updateStore(settings => {
+      settings.windowMaximized = win.isMaximized();
+      if (!settings.windowMaximized && !win.isFullScreen()) settings.windowBounds = win.getBounds();
+    });
   };
   win.on('resized', remember);
   win.on('moved', remember);
@@ -396,11 +414,11 @@ function createWindow() {
           const folder=path.resolve(forumAssetArg.slice('--anideck-logo-fixtures='.length)),art={logo:'data:image/png;base64,'+fs.readFileSync(path.join(folder,'alternate.png')).toString('base64'),backdrop:'data:image/jpeg;base64,'+fs.readFileSync(path.join(folder,'backdrop.jpg')).toString('base64')};
           const forumCheck=await win.webContents.executeJavaScript(`(async()=>{
             const art=${JSON.stringify(art)};
-            globalThis.forumBackup={loadMe:Cloud.loadMe,call:Cloud.call,withSession:Cloud.withSession,capability:Friends.capability,media:App.showMediaId,animeFull:Kitsu.animeFull,anime:Kitsu.anime,episodes:Kitsu.episodes,details:AniList.details,idCache:AniList.idCache,zip:AniZip.get,loggedIn:AniList.loggedIn,has:Requests.has,entry:Tracker.entry};
+            globalThis.forumBackup={loadMe:Cloud.loadMe,call:Cloud.call,withSession:Cloud.withSession,capability:Friends.capability,media:App.showMediaId,animeFull:Kitsu.animeFull,anime:Kitsu.anime,episodes:Kitsu.episodes,details:AniList.details,idCache:AniList.idCache,zip:AniZip.get,loggedIn:AniList.loggedIn,entry:Tracker.entry};
             const roots=[{id:'topic-a',text:'# Episode 2: thoughts and theories\\n\\nWhat stood out to you in this episode?',parent:null,handle:'sora',name:'Sora',at:Date.now()-3600000,replies:2},{id:'topic-b',text:'# Favorite animation moments\\n\\nA place to appreciate the details.',parent:null,handle:'mira',name:'Mira',at:Date.now()-7200000,replies:0}];
             roots.forEach(r=>r.text=r.text.split(String.fromCharCode(92)+'n').join(String.fromCharCode(10)));
             const replies=[{id:'reply-a',text:'The opening sequence was excellent.',parent:'topic-a',handle:'mira',name:'Mira',at:Date.now()-1200000},{id:'reply-b',text:'I noticed the same detail on a rewatch.',parent:'topic-a',handle:'sora',name:'Sora',at:Date.now()-600000}];
-            Cloud.loadMe=async()=>({handle:'mira',name:'Mira'});Cloud.withSession=fn=>fn();Friends.capability=async()=>['discussions','discussion-topics'];App.showMediaId=async()=>145064;AniList.loggedIn=()=>true;Requests.has=async()=>false;Tracker.entry=async()=>null;
+            Cloud.loadMe=async()=>({handle:'mira',name:'Mira'});Cloud.withSession=fn=>fn();Friends.capability=async()=>['discussions','discussion-topics'];App.showMediaId=async()=>145064;AniList.loggedIn=()=>true;Tracker.entry=async()=>null;
             const a={id:'42',title:'JUJUTSU KAISEN Season 2',titles:['JUJUTSU KAISEN Season 2'],poster:art.backdrop,coverHd:art.backdrop,subtype:'TV',episodes:23,year:'2023',status:'finished',genres:['Action','Supernatural'],synopsis:'Sample title details for this isolated discussion preview.'};
             Kitsu.animeFull=Kitsu.anime=async()=>a;Kitsu.episodes=async()=>[];AniList.details=async()=>({id:145064,title:a.title,englishTitle:'Jujutsu Kaisen Season 2',cover:art.backdrop,banner:art.backdrop,format:'TV',episodes:23,status:'finished',year:'2023',score:86,genres:a.genres});AniZip.get=async()=>({logos:[art.logo]});
             Cloud.call=async(route,options={})=>{const u=new URL('https://fixture'+route);if(options.method==='POST'){const created={id:'topic-new',text:options.json.text,parent:null,handle:'mira',name:'Mira',at:Date.now(),mine:true};roots.push(created);return {id:created.id};}const id=u.searchParams.get('thread');return id?{thread:roots.find(r=>r.id===id),comments:[...roots.filter(r=>r.id===id),...replies.filter(r=>r.parent===id)],nextCursor:null}:{comments:roots,nextCursor:null};};
@@ -512,7 +530,7 @@ function createWindow() {
           await win.webContents.executeJavaScript("Discussions.newTopic();document.querySelector('#discussion-topic').value='A new discussion';document.querySelector('#discussion-draft').value='An opening thought for this topic.';");
           await new Promise(resolve=>setTimeout(resolve,250));fs.writeFileSync(path.join(visualDir,'AniDeck-discussion-create.png'),(await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());
           const created=await win.webContents.executeJavaScript(`(async()=>{await Discussions.send();return Discussions.thread?.id==='topic-new'&&Discussions.mode==='thread';})()`);if(!created)throw Error('New discussion did not open its own topic');
-          await win.webContents.executeJavaScript(`(()=>{Cloud.loadMe=forumBackup.loadMe;Cloud.call=forumBackup.call;Cloud.withSession=forumBackup.withSession;Friends.capability=forumBackup.capability;App.showMediaId=forumBackup.media;Kitsu.animeFull=forumBackup.animeFull;Kitsu.anime=forumBackup.anime;Kitsu.episodes=forumBackup.episodes;AniList.details=forumBackup.details;AniList.idCache=forumBackup.idCache;AniZip.get=forumBackup.zip;AniList.loggedIn=forumBackup.loggedIn;Requests.has=forumBackup.has;Tracker.entry=forumBackup.entry;delete globalThis.forumBackup;})()`);
+          await win.webContents.executeJavaScript(`(()=>{Cloud.loadMe=forumBackup.loadMe;Cloud.call=forumBackup.call;Cloud.withSession=forumBackup.withSession;Friends.capability=forumBackup.capability;App.showMediaId=forumBackup.media;Kitsu.animeFull=forumBackup.animeFull;Kitsu.anime=forumBackup.anime;Kitsu.episodes=forumBackup.episodes;AniList.details=forumBackup.details;AniList.idCache=forumBackup.idCache;AniZip.get=forumBackup.zip;AniList.loggedIn=forumBackup.loggedIn;Tracker.entry=forumBackup.entry;delete globalThis.forumBackup;})()`);
         }
         const communityMinimum=win.getMinimumSize();win.setMinimumSize(320,320);
         // Read-only community fixtures: real routes, no connected account or external writes.
@@ -767,8 +785,10 @@ function createWindow() {
 ipcMain.handle('config:get', () => ({...readJson(CONFIG_FILE, {}),...(readJson(path.join(__dirname,'package.json'),{}).testBuild?{testBuild:readJson(path.join(__dirname,'package.json'),{}).testBuild}:{})}));
 ipcMain.handle('store:get', (_e, key) => getStore()[key]);
 ipcMain.handle('store:set', (_e, key, value) => {
-  if (value === undefined || value === null) delete getStore()[key]; else getStore()[key] = value;
-  saveStore();
+  updateStore(settings => {
+    if (value === undefined || value === null) delete settings[key];
+    else settings[key] = value;
+  });
   if(key==='settings')discordPresence.configure(value||{},discordApplicationId());
   return true;
 });
@@ -907,10 +927,15 @@ ipcMain.handle('artifact:save', async (event, artifact) => {
   } catch (error) { return { ok: false, error: error.message }; }
 });
 
-// ---------- release notifications (GitHub, manual installation) ----------
-let updateState={state:'idle'},releaseChecker=null;
-const updateMode=()=>({packaged:app.isPackaged,channel:readJson(CONFIG_FILE,{}).testBuild||require('./package.json').testBuild?'test':app.isPackaged?'release':'development',autoCheck:app.isPackaged&&!smokeTest&&!readJson(CONFIG_FILE,{}).testBuild&&!require('./package.json').testBuild});
-function sendUpdate(state){updateState={...state,...updateMode()};for(const w of BrowserWindow.getAllWindows())w.webContents.send('update:status',updateState);}
+// ---------- release notifications and installation ----------
+let updateState={state:'idle'},releaseChecker=null,installingUpdate=null;
+const updateMode=()=>({packaged:app.isPackaged,channel:readJson(CONFIG_FILE,{}).testBuild||require('./package.json').testBuild?'test':app.isPackaged?'release':'development',autoCheck:app.isPackaged&&!smokeTest});
+function releaseStatus(state){
+ const mode=updateMode();
+ const metadata=process.platform==='win32'?'latest.yml':process.platform==='darwin'?'latest-mac.yml':null;
+ return {...state,...mode,canInstall:!!(mode.autoCheck&&mode.channel==='release'&&metadata&&state.assets?.includes(metadata))};
+}
+function sendUpdate(state){updateState=releaseStatus(state);for(const w of BrowserWindow.getAllWindows())w.webContents.send('update:status',updateState);}
 function getReleaseChecker(){
  if(!releaseChecker)releaseChecker=require('./src/release-check.cjs').createReleaseChecker({version:app.getVersion(),fetch:(url,options)=>net.fetch(url,options),onState:sendUpdate});
  return releaseChecker;
@@ -919,17 +944,47 @@ function setupUpdater(){
  const checker=getReleaseChecker();sendUpdate(checker.snapshot());
  if(!updateMode().autoCheck)return;
  setTimeout(()=>checker.check(),5000).unref();
- setInterval(()=>checker.check(),4*60*60*1000).unref();
+ setInterval(()=>{if(updateState.state!=='downloading')checker.check();},4*60*60*1000).unref();
 }
-ipcMain.handle('update:state',()=>({...getReleaseChecker().snapshot(),...updateMode()}));
-ipcMain.handle('update:check',async()=>({...await getReleaseChecker().check({force:true}),...updateMode()}));
+ipcMain.handle('update:state',()=>updateState.state==='downloading'?updateState:releaseStatus(getReleaseChecker().snapshot()));
+ipcMain.handle('update:check',async()=>updateState.state==='downloading'?updateState:releaseStatus(await getReleaseChecker().check({force:true})));
 async function openCurrentRelease(){
  const state=getReleaseChecker().snapshot();if(state.state!=='available'||!state.url)return false;
  await shell.openExternal(state.url);return true;
 }
 ipcMain.handle('update:open',openCurrentRelease);
-// Keep the bridge name compatible; older renderers can only open release notes now.
-ipcMain.handle('update:install',openCurrentRelease);
+ipcMain.handle('update:install', () => {
+ if(installingUpdate)return installingUpdate;
+ if(updateState.state==='downloading')return true;
+ const state=releaseStatus(getReleaseChecker().snapshot());
+ if(state.state!=='available')return false;
+ if(!state.canInstall)return openCurrentRelease();
+ installingUpdate=(async()=>{
+  const {autoUpdater}=require('electron-updater');
+  autoUpdater.autoDownload=false;
+  autoUpdater.autoInstallOnAppQuit=false;
+  autoUpdater.allowPrerelease=false;
+  autoUpdater.allowDowngrade=false;
+  // Pin the feed to the exact stable release verified by the main process.
+  const url=state.url.replace('/releases/tag/','/releases/download/')+'/';
+  autoUpdater.setFeedURL({provider:'generic',url});
+  sendUpdate({...state,state:'downloading'});
+  try{
+   const result=await autoUpdater.checkForUpdates();
+   if(!result?.isUpdateAvailable||result.updateInfo.version!==state.version)throw Error('Update metadata does not match the selected release.');
+   await autoUpdater.downloadUpdate();
+   // macOS performs a native signature check after the ZIP is downloaded.
+   const restoreAfterInstallError=()=>sendUpdate({...state,installError:true});
+   autoUpdater.once('error',restoreAfterInstallError);
+   autoUpdater.quitAndInstall(false,true);
+   return true;
+  }catch(error){
+   sendUpdate(state);
+   throw error;
+  }
+ })().finally(()=>{installingUpdate=null;});
+ return installingUpdate;
+});
 
 // ---------- Streaming ----------
 const StreamResolver = require('./src/streamResolver.js');

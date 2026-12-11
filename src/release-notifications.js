@@ -7,13 +7,13 @@ const ReleaseNotice={
   try{const u=new URL(s.url),tag=decodeURIComponent(u.pathname.slice('/Machoist/anideck/releases/tag/'.length));return u.protocol==='https:'&&u.hostname==='github.com'&&!u.port&&!u.username&&!u.password&&!u.search&&!u.hash&&u.pathname.startsWith('/Machoist/anideck/releases/tag/')&&(tag===s.version||tag==='v'+s.version);}catch{return false;}
  },
  canShow(){return !document.hidden&&$('#shell')?.hidden===false&&$('#modal')?.hidden!==false&&$('#player')?.hidden!==false&&$('#splash')?.hidden!==false&&!document.getElementById('entry-pop');},
- receive(s){this.latest=s;this.refreshBar().catch(()=>{});clearTimeout(this.timer);this.timer=null;if(this.valid(s)&&s.autoCheck!==false&&!this.presented.has(s.version))this.schedule();},
+ receive(s){this.latest=s;this.refreshBar().catch(()=>{});clearTimeout(this.timer);this.timer=null;if(this.valid(s)&&!s.canInstall&&s.channel!=='test'&&s.autoCheck!==false&&!this.presented.has(s.version))this.schedule();},
  queuePlacement(){if(typeof requestAnimationFrame!=='function'||this.placementFrame)return;this.placementFrame=requestAnimationFrame(()=>{this.placementFrame=null;this.place();});},
  place(){
   const bar=$('#release-bar');if(!bar||bar.hidden||!this.canShow())return;
   bar.style.visibility='';
   const size=bar.getBoundingClientRect(),edge=innerWidth<480?12:20,top=innerWidth<480?12:18;
-  const controls=[...document.querySelectorAll('#main button,#main a[href],#main input,#main select,#main textarea,#main [data-act]')].map(el=>el.getBoundingClientRect()).filter(r=>r.width&&r.height&&r.top<220&&r.bottom>0);
+  const controls=[...document.querySelectorAll('#main h1,#main button,#main a[href],#main input,#main select,#main textarea,#main [data-act]')].flatMap(el=>Array.from(el.getClientRects())).filter(r=>r.width&&r.height&&r.top<220&&r.bottom>0);
   const ys=[top,...controls.map(r=>r.bottom+10).filter(y=>y>top&&y<180)].sort((a,b)=>a-b);
   const xs=[innerWidth-edge-size.width,innerWidth-edge-size.width-80,innerWidth-edge-size.width-160].filter(x=>x>=12);
   for(const y of ys)for(const x of xs){
@@ -26,6 +26,16 @@ const ReleaseNotice={
  },
  async refreshBar(){
   const bar=$('#release-bar'),s=this.latest;if(!bar)return;
+  if(s?.state==='downloading'){
+   bar.hidden=false;
+   $('#release-bar-message').textContent='Downloading v'+s.version+'…';
+   $('#release-bar-view').disabled=true;
+   $('#release-bar-close').disabled=true;
+   this.queuePlacement();
+   return;
+  }
+  $('#release-bar-view').disabled=false;
+  $('#release-bar-close').disabled=false;
   if(!this.valid(s)){bar.hidden=true;clearTimeout(this.compactTimer);this.noticeVersion=null;return;}
   const dismissed=await window.native.get('releaseBarDismissedVersion').catch(()=>null);
   if(this.latest!==s)return;
@@ -35,7 +45,8 @@ const ReleaseNotice={
   $('#release-bar-message').textContent=`v${s.version} is available`;
   if(this.noticeVersion!==s.version){this.noticeVersion=s.version;bar.classList?.remove('is-compact');clearTimeout(this.compactTimer);this.compactTimer=setTimeout(()=>{if(this.latest?.version===s.version){bar.classList?.add('is-compact');this.queuePlacement();}},8000);}
   const symbol=bar.querySelector('.release-bar-icon');if(symbol)symbol.innerHTML='<img src="brand/mark.svg" alt="">';
-  $('#release-bar-view').onclick=()=>this.show(this.latest,{force:true});
+  $('#release-bar-view').textContent=s.canInstall?'Update now':'View update';
+  $('#release-bar-view').onclick=()=>s.canInstall?App.installUpdate():this.show(this.latest,{force:true});
   $('#release-bar-close').onclick=()=>this.dismissBar();this.queuePlacement();
  },
  async dismissBar(){

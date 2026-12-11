@@ -130,8 +130,7 @@ const Jellyfin = {
     if (saved) Object.assign(this, { server: saved.server, userId: saved.userId, userName: saved.userName,serverId:saved.serverId||'' });
     this.token = (await window.native.getSecret('jellyfinToken')) || '';
     this.remoteServer = this.server;
-    await this.pickFastestServer();
-    return !!(this.server && this.token && this.userId);
+    return this.connected();
   },
   // If a home network address is set and answers quickly, use it instead of the
   // internet address (much faster and full quality when you're at home).
@@ -406,7 +405,7 @@ const Kitsu = {
     for(const row of rows){const rank=Number(row.attributes?.popularityRank);if(!Number.isInteger(rank)||rank<1||rank>500||!Array.isArray(row.relationships?.categories?.data))continue;const anime={...this.toAnime(row),genres:(row.relationships?.categories?.data||[]).map(c=>cats.get(String(c.id))).filter(Boolean)};this.discoveryPool.set(String(row.id),{at:Date.now(),anime});}
     while(this.discoveryPool.size>300)this.discoveryPool.delete(this.discoveryPool.keys().next().value);
   },
-  async discoveryData(response,seedRandom=false){
+  async discoveryData(response,seedRandom=false,allowMappedFallback=false){
     if(!ANIME_ONLY)return response.data||[];
     let rows=(response.data||[]).filter(d=>String(d.attributes?.subtype||'').toLowerCase()!=='music');
     const missing=rows.filter(d=>!d.relationships?.mappings?.data);
@@ -416,17 +415,17 @@ const Kitsu = {
       rows=rows.map(d=>exact.has(String(d.id))?{...d,relationships:{...d.relationships,mappings:exact.get(String(d.id)).relationships?.mappings}}:d);
       response={...response,included:[...(response.included||[]),...(extra.included||[])]};
     }
-    const eligible=await CatalogEligibility.filter(rows,response.included||[]);if(seedRandom)this.rememberDiscovery(eligible,response.included||[]);return eligible;
+    const eligible=await CatalogEligibility.filter(rows,response.included||[],allowMappedFallback);if(seedRandom)this.rememberDiscovery(eligible,response.included||[]);return eligible;
   },
   async search(text, limit = 20) {
     const r = await this.call(`/edge/anime${qs({ 'filter[text]': text, 'page[limit]': limit, include: 'mappings' })}`);
-    return (await this.discoveryData(r)).map((d) => this.toAnime(d));
+    return (await this.discoveryData(r,false,true)).map((d) => this.toAnime(d));
   },
   // Search with genres attached (for the search page filters).
   async searchWithGenres(text, limit = 20, { sort } = {}) {
     const r = await this.call(`/edge/anime${qs({ 'filter[text]': text, 'page[limit]': limit, include: 'categories,mappings', 'fields[categories]': 'title', sort })}`);
     const cats = Object.fromEntries((r.included || []).filter((x) => x.type === 'categories').map((x) => [x.id, x.attributes?.title]));
-    return (await this.discoveryData(r)).map((d) => ({ ...this.toAnime(d), genres: (d.relationships?.categories?.data || []).map((c) => cats[c.id]).filter(Boolean) }));
+    return (await this.discoveryData(r,false,true)).map((d) => ({ ...this.toAnime(d), genres: (d.relationships?.categories?.data || []).map((c) => cats[c.id]).filter(Boolean) }));
   },
   async quickSearch(text, limit = 8) {
     const query = String(text || '').trim(), key = norm(query);
@@ -1239,10 +1238,18 @@ const CatalogEligibility={cache:new Map(),pending:new Map(),timer:null,running:f
   }catch(error){for(const [key,job] of work){this.pending.delete(key);job.reject(error);}}
   this.running=false;if(this.pending.size&&!this.timer)this.timer=setTimeout(()=>this.flush(),120);
  },
- async filter(rows,included){await this.load();const mappings=new Map(included.filter(x=>x.type==='mappings').map(x=>[String(x.id),x]));const checked=await Promise.allSettled(rows.map(async row=>{
+ async filter(rows,included,allowMappedFallback=false){await this.load();const mappings=new Map(included.filter(x=>x.type==='mappings').map(x=>[String(x.id),x]));const checked=await Promise.allSettled(rows.map(async row=>{
    const refs=(row.relationships?.mappings?.data||[]).map(r=>mappings.get(String(r.id))).filter(Boolean);
    const exact=refs.find(r=>r.attributes?.externalSite==='anilist/anime')||refs.find(r=>r.attributes?.externalSite==='myanimelist/anime');const id=String(exact?.attributes?.externalId||'');if(!/^[1-9][0-9]*$/.test(id))return null;
-   const match=await this.lookup((exact.attributes.externalSite==='anilist/anime'?'al:':'mal:')+id);return match?row:null;
+   
+   try {
+    const match=await this.lookup((exact.attributes.externalSite==='anilist/anime'?'al:':'mal:')+id);
+    return match?row:null;
+   } catch(error) {
+    // Kitsu explicitly identifies this mapping as anime. Keep it while AniList is rate-limited.
+    if(allowMappedFallback&&Number(error.status)===429)return row;
+    throw error;
+   }
   }));const verified=checked.filter(x=>x.status==='fulfilled'&&x.value).map(x=>x.value),failure=checked.find(x=>x.status==='rejected');if(!verified.length&&failure)throw failure.reason;return verified;}
 };
 // Optional on-device tracking. No provider credentials or network writes are needed.
@@ -1300,79 +1307,6 @@ const Tracker = {
   list(...a) { return this.svc.list(...a); },
   profileStats() { return this.svc.profileStats(); },
 };
-const AnimationCatalog = {
-  withoutAnimeDuplicates(shows, anime) {
-    const identities = new Set();
-    for (const entry of anime) {
-      const year = Number(entry.year);
-      if (!year || String(entry.subtype).toLowerCase() !== 'tv') continue;
-      for (const title of [entry.title, ...(entry.titles || [])]) {
-        const key = norm(title);
-        if (key) identities.add(year + ':' + key);
-      }
-    }
-    return shows.filter(show => !identities.has(Number(show.year) + ':' + norm(show.name)));
-  },
-  async search(query) {
-    const rows = await this.read('/search/shows' + qs({ q: query }));
-    if (!Array.isArray(rows)) throw Error('Invalid animation search response');
-    return rows.map(row => this.title(row?.show)).filter(Boolean).slice(0, 20);
-  },
-  async prefixSearch(query) {
-    const key = value => value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
-    const wanted = key(query);
-    const results = await this.search(query);
-    const hits = results.filter(show => key(show.name).startsWith(wanted));
-    if (hits.length || wanted.length < 4) return [...hits, ...results.filter(show => !hits.includes(show))];
-    // Suggestions only complete names. TVmaze still supplies and verifies every displayed title.
-    const suggestions = await http('https://en.wikipedia.org/w/api.php' + qs({ action: 'opensearch', search: query, namespace: 0, limit: 8, format: 'json' }), { timeout: 3500, allowChallenge: false }).catch(() => null);
-    const names = new Map();
-    for (const title of Array.isArray(suggestions?.[1]) ? suggestions[1] : []) {
-      if (typeof title !== 'string' || !/\((?:animated |.*? )?TV series\)$/i.test(title)) continue;
-      const name = title.replace(/\s+\([^()]+\)$/, '');
-      if (key(name).startsWith(wanted) && key(name) !== wanted) names.set(key(name), name);
-    }
-    const completed = await Promise.all([...names.values()].slice(0, 2).map(async name =>
-      (await this.search(name).catch(() => [])).filter(show => key(show.name) === key(name))));
-    const byId = new Map(completed.flat().map(show => [show.id, show]));
-    for (const show of results) if (!byId.has(show.id)) byId.set(show.id, show);
-    return [...byId.values()].slice(0, 20);
-  },
-  async details(id) {
-    if (!/^[1-9][0-9]*$/.test(String(id))) throw Error('Invalid animation title');
-    const [show, rows] = await Promise.all([
-      this.read('/shows/' + id),
-      this.read('/shows/' + id + '/episodes?specials=1').catch(() => null),
-    ]);
-    const title = this.title(show);
-    if (!title || String(title.id) !== String(id)) throw Error('Invalid animation details');
-    const episodes = Array.isArray(rows) ? rows.filter(row => Number.isSafeInteger(row?.id) && typeof row.name === 'string').map(row => ({
-      id: row.id, name: row.name, season: Number.isInteger(row.season) && row.season > 0 && !String(row.type).includes('special') ? row.season : 0,
-      number: Number.isInteger(row.number) ? row.number : null,
-      image: this.link(row.image?.medium), date: String(row.airdate || ''),
-      summary: String(row.summary || '').replace(/<[^>]*>/g, ''),
-    })) : null;
-    return { ...title, episodes };
-  },
-  read(path) { return http('https://api.tvmaze.com' + path, { timeout: 7000, allowChallenge: false }); },
-  link(value) {
-    try {
-      const url = new URL(value);
-      return url.protocol === 'https:' && !url.username && !url.password ? url.href : '';
-    } catch { return ''; }
-  },
-  title(show) {
-    if (show?.type !== 'Animation' || !Number.isSafeInteger(show.id) || show.id < 1 || typeof show.name !== 'string' || !show.name.trim()) return null;
-    return {
-      id: show.id, name: show.name, year: /^\d{4}/.exec(show.premiered || '')?.[0] || '',
-      poster: this.link(show.image?.medium), official: this.link(show.officialSite),
-      channel: show.webChannel?.name || show.network?.name || '',
-      synopsis: String(show.summary || '').replace(/<[^>]*>/g, ''),
-      imdb: show.externals?.imdb, tvdb: show.externals?.thetvdb,
-    };
-  },
-};
-
 const Trakt = {
   token: '', refresh: '', expiresAt: 0, userName: '', secret: '',
   async init() {
@@ -1536,68 +1470,6 @@ async function aniSkip(malId, episode, lengthSec) {
     return (r.results || []).map((x) => ({ type: map[x.skipType] || x.skipType, start: x.interval.startTime, end: x.interval.endTime }));
   } catch { return []; }
 }
-/* =============================== REQUESTS =============================== */
-const Requests = {
-  enabled() { return Jellyfin.connected() && typeof App !== 'undefined' && App.libraries.length > 0; },
-  // The webhook baked into the app only works on the owner's server; anyone
-  // using their own server sets their own webhook in Settings.
-  async webhook() {
-    const own = await window.native.get('requestWebhook');
-    if (own) return own;
-    const cfg = await window.native.config();
-    const ownersServer = cfg.jellyfinUrl && Jellyfin.normalizeServer(cfg.jellyfinUrl) === Jellyfin.server;
-    return ownersServer ? cfg.requestWebhook || '' : '';
-  },
-  // Requests that were added to the library more than 14 days ago are cleared automatically.
-  async list() {
-    if (!this.enabled()) return [];
-    const all = (await window.native.get('requests')) || [];
-    const keep = all.filter((r) => !r.addedAt || Date.now() - r.addedAt < 14 * 86400000);
-    if (keep.length !== all.length) await window.native.set('requests', keep);
-    return keep;
-  },
-  async has(key) { return (await this.list()).some((r) => r.kitsuId === key); },
-  async markAdded(key) {
-    const all = (await window.native.get('requests')) || [];
-    const r = all.find((x) => x.kitsuId === key);
-    if (r && !r.addedAt) { r.addedAt = Date.now(); await window.native.set('requests', all); }
-  },
-  async send(anime, note) {
-    if (!this.enabled()) throw new Error('Connect a Jellyfin library before sending requests.');
-    const cfg = await window.native.config();
-    const webhook = await Requests.webhook();
-    if (!webhook) throw new Error('Requests are not set up yet. Ask whoever runs the server to add a request webhook in config.json.');
-    const who = Jellyfin.userName || 'Someone';
-    await http(webhook, {
-      method: 'POST',
-      json: {
-        username: 'AniDeck Requests',
-        embeds: [{
-          title: `Request: ${anime.title}`.slice(0, 250),
-          url: anime.url,
-          description: (anime.synopsis || '').slice(0, 300) + ((anime.synopsis || '').length > 300 ? '…' : ''),
-          color: 0xff7a59,
-          thumbnail: anime.poster ? { url: anime.poster } : undefined,
-          fields: [
-            { name: 'Requested by', value: who, inline: true },
-            { name: 'Type', value: anime.kind === 'movie' ? 'Movie' : anime.kind === 'show' ? 'TV show' : 'Anime', inline: true },
-            ...(anime.kind === 'movie' ? [] : [{ name: 'Episodes', value: String(anime.episodes ?? '?'), inline: true }]),
-            { name: 'Year', value: anime.year || '?', inline: true },
-            ...(note ? [{ name: 'Note', value: String(note).slice(0, 500) }] : []),
-          ],
-          footer: { text: anime.kind && anime.kind !== 'anime' ? `Trakt · ${Object.entries(anime.ids || {}).map(([k, v]) => `${k}:${v}`).join(' ')}` : `Kitsu ID ${anime.id}` },
-          timestamp: new Date().toISOString(),
-        }],
-      },
-    });
-    const list = await this.list();
-    list.unshift({ kitsuId: anime.id, kind: anime.kind || 'anime', ids: anime.ids || null, year: anime.year || '', title: anime.title, poster: anime.poster, url: anime.url, note: note || '', at: Date.now() });
-    await window.native.set('requests', list.slice(0, 200));
-  },
-  async remove(kitsuId) {
-    await window.native.set('requests', (await this.list()).filter((r) => r.kitsuId !== kitsuId));
-  },
-};
 // "Slice of Life" -> "slice-of-life", "Sci-Fi" -> "science-fiction"
 function genreSlug(g) {
   const s = String(g).toLowerCase().trim().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');

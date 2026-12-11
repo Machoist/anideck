@@ -4160,8 +4160,6 @@ button.pf2-stack:hover { background:rgba(var(--accent-rgb),.06); }
 .discord-presence .set-row{flex-wrap:wrap}.discord-presence .switch:has(input:disabled){opacity:.45;cursor:not-allowed}
 
 
-.search-result-section + .search-result-section { margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--line); }
-.search-playback-label { margin-top: 4px; color: var(--text); font-size: .75rem; font-weight: 600; }
 
 .discord-preview-card { display: flex; align-items: center; gap: 14px; }
 .discord-preview-card > img { width: 52px; height: 52px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: rgba(var(--accent-rgb), .12); }
@@ -4169,4 +4167,3 @@ button.pf2-stack:hover { background:rgba(var(--accent-rgb),.06); }
 .discord-preview-card small, .discord-preview-card span { color: var(--muted); }
 .discord-preview-card b { font-size: 1.05rem; }
 
-.search-guide-description { margin: 0 0 14px; color: var(--muted); }

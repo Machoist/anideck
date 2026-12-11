@@ -37,11 +37,20 @@ if(!process.versions.electron){
    await new Promise(r=>setTimeout(r,950));
    fs.writeFileSync(path.join(out,width+'.png'),(await win.webContents.capturePage()).toPNG());results.push({width,...state});
   }
+  await win.webContents.executeJavaScript('replaySplash();');
+  await new Promise(r=>setTimeout(r,2900));
+  const looping=await win.webContents.executeJavaScript('(()=>{const card=document.querySelector(".splash-deal i");const animation=card.getAnimations()[0];return {time:animation?.currentTime,iteration:animation?.effect.getComputedTiming().currentIteration,opacity:Number(getComputedStyle(card).opacity)};})()');
+  if(!(looping.iteration>=1&&looping.opacity>0))throw Error('Loading card did not restart while startup was pending: '+JSON.stringify(looping));
+  await win.webContents.executeJavaScript('hideSplash();');
+  const fading=await win.webContents.executeJavaScript('!document.querySelector("#splash").hidden&&document.querySelector("#splash").classList.contains("out")');
+  if(!fading)throw Error('Loading screen skipped its exit fade');
+  await new Promise(r=>setTimeout(r,330));
+  if(!await win.webContents.executeJavaScript('document.querySelector("#splash").hidden'))throw Error('Loading screen remained after fade');
   await win.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent('<body class="reduce-motion">'+markup+'</body>'));
   for(const file of ['styles.css','brand.css','splash.css'])await win.webContents.insertCSS(fs.readFileSync(path.join(root,'src',file),'utf8'));
   await new Promise(r=>setTimeout(r,100));
   const reduced=await win.webContents.executeJavaScript('({animations:document.getAnimations().filter(a=>a.playState==="running").map(a=>a.animationName),outline:getComputedStyle(document.querySelector(".brand-d")).strokeDashoffset})');
   if(reduced.animations.length||reduced.outline!=='0px')throw Error('Reduced loading motion failed: '+JSON.stringify(reduced));
-  fs.writeFileSync(path.join(out,'result.json'),JSON.stringify({passed:true,held,beforeRepeat,afterRepeat,results,reduced},null,2));console.log('Loading motion: no animated filters, card/mark motion retained, wide/narrow containment and reduced motion pass.');app.exit(0);
+  fs.writeFileSync(path.join(out,'result.json'),JSON.stringify({passed:true,held,beforeRepeat,afterRepeat,results,looping,fading,reduced},null,2));console.log('Loading motion: no animated filters, card/mark motion retained, wide/narrow containment and reduced motion pass.');app.exit(0);
  }catch(error){console.error(error.stack);app.exit(1);}finally{if(win&&!win.isDestroyed())win.destroy();}});
 }

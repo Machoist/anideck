@@ -179,7 +179,7 @@ const Player = {
   },
 
   // stream: an already-resolved outside stream; at: start position (default: Jellyfin resume point).
-  async load(episode, { stream = null, at = null, keepTracked = false } = {}) {
+  async load(episode, { stream = null, at = null, keepTracked = false, startPaused = false } = {}) {
     if(typeof WatchTogether!=='undefined'&&WatchTogether.interceptLoad(episode))return;
     this.teardown();
     const loadSeq = this.loadSeq;
@@ -204,7 +204,7 @@ const Player = {
 
     try {
       if (this.server !== 'jellyfin') {
-        await this.startRemote(episode, stream, at || 0);
+        await this.startRemote(episode, stream, at || 0, startPaused);
         if (loadSeq !== this.loadSeq || this.el.hidden) return;
         this.loadSegments();
         return;
@@ -217,7 +217,7 @@ const Player = {
       this.duration = (this.item.RunTimeTicks || this.source.RunTimeTicks || 0) / TICKS;
       this.pickTracks();
       this.buildMenus();
-      await this.startStream(at ?? (this.item.UserData?.PlaybackPositionTicks ? this.item.UserData.PlaybackPositionTicks / TICKS : 0));
+      await this.startStream(at ?? (this.item.UserData?.PlaybackPositionTicks ? this.item.UserData.PlaybackPositionTicks / TICKS : 0), { startPaused });
       this.loadSegments();
     } catch (err) {
       if (loadSeq !== this.loadSeq || this.el.hidden) return;
@@ -292,7 +292,7 @@ const Player = {
     return { mode: videoOk && bitrateOk && subsOk ? 'remux' : 'transcode', video };
   },
 
-  async startStream(startAt = 0) {
+  async startStream(startAt = 0, { startPaused = false } = {}) {
     const v = this.video;
     const plan = this.decide();
     this.playMethod = plan.mode === 'direct' ? 'DirectPlay' : plan.mode === 'remux' ? 'DirectStream' : 'Transcode';
@@ -313,9 +313,9 @@ const Player = {
       if (!ok) { // this file won't play as-is here; fall back to converting
         this.forceConvert = true;
         v.removeAttribute('src'); v.load();
-        return this.startStream(startAt);
+        return this.startStream(startAt, { startPaused });
       }
-      return this.afterStart();
+      return this.afterStart({ startPaused });
     }
 
     const c = this.caps();
@@ -329,7 +329,7 @@ const Player = {
     });
 
     await this.attachSource(url, startAt);
-    return this.afterStart();
+    return this.afterStart({ startPaused });
   },
 
   // Loads a URL into the video element: HLS through hls.js, anything else natively.
@@ -374,7 +374,7 @@ const Player = {
   },
 
   // Plays the episode from an outside site, resolved by the stream resolver in the main process.
-  async startRemote(episode, stream, startAt) {
+  async startRemote(episode, stream, startAt, startPaused = false) {
     const server = this.server, loadSeq = this.loadSeq;
     const s = stream || await this.resolveRemote(server, episode);
     if (loadSeq !== this.loadSeq || this.ctx.episode !== episode || this.server !== server || this.el.hidden) return; // superseded or closed while resolving
@@ -396,7 +396,7 @@ const Player = {
       catch(error){Cast.ready=false;Cast.active=false;this.casting=null;toast(`Couldn’t send to TV: ${error.message}. Trying this PC.`, 'bad');await this.attachSource(await this.localRemoteSource(s),startAt,s.isHLS!==false);}
     }else await this.attachSource(await this.localRemoteSource(s), startAt, s.isHLS !== false);
     if (loadSeq !== this.loadSeq || this.el.hidden) return;
-    return this.afterStart();
+    return this.afterStart({ startPaused });
   },
 
   async localRemoteSource(stream){if(this.server==='jellyfin'||!window.native.relayStream||stream.streamUrl===this.pcRelayUrl)return stream.streamUrl;const seq=this.loadSeq;const url=await window.native.relayStream({url:stream.streamUrl,headers:stream.headers||this.castHeaders||{}});if(seq!==this.loadSeq){const error=new Error('Playback superseded');error.name='AbortError';throw error;}this.pcRelayUrl=url;return url;},
@@ -428,10 +428,9 @@ const Player = {
 
   buildServerMenu() {
     const m = $p('p-server-menu');
-    m.innerHTML = '<div class="menu-h">Server</div>' + EXTERNAL_SERVERS.filter(s => s.id !== 'jellyfin' || Jellyfin.connected()).map((s) => {
-      const off = s.id === 'jellyfin' && this.ctx?.remoteOnly; // not in the library, nothing to play locally
+    m.innerHTML = '<div class="menu-h">Server</div>' + EXTERNAL_SERVERS.filter(s => this.ctx?.remoteOnly ? s.id !== 'jellyfin' : s.id === 'jellyfin').map((s) => {
       const cls = [s.id === this.server ? 'on' : '', s.id === this.pendingServer ? 'pending' : ''].join(' ').trim();
-      return `<button data-srv="${s.id}" class="${cls}"${off ? ' disabled title="Not in your Jellyfin library"' : ''}><span class="m-text"><span class="m-num">${String(s.num).replace('#', '')}</span>${s.name.replace(/\s*\((.+)\)$/, ' <small class="m-tag">$1</small>')}</span></button>`;
+      return `<button data-srv="${s.id}" class="${cls}"><span class="m-text"><span class="m-num">${String(s.num).replace('#', '')}</span>${s.name.replace(/\s*\((.+)\)$/, ' <small class="m-tag">$1</small>')}</span></button>`;
     }).join('');
     m.onclick = (e) => { const b = e.target.closest('[data-srv]'); if (b && !b.disabled) this.switchServer(b.dataset.srv); };
     $p('p-server-btn').title = `Server: ${this.serverName(this.server)}`;
@@ -440,7 +439,7 @@ const Player = {
   // Moves playback to another server at the same spot. The current stream keeps playing until the new one is found.
   async switchServer(id) {
     if(id==='animepahe')id='hianime';
-    if (id === 'jellyfin' && (!Jellyfin.connected() || this.ctx?.remoteOnly)) return;
+    if (!this.ctx?.remoteOnly || id === 'jellyfin') return;
     $p('p-server-menu').hidden = true;
     if (id === this.server && !this.pendingServer) return;
     const seq = ++this.serverSeq, ep = this.ctx.episode, v = this.video;
@@ -450,16 +449,15 @@ const Player = {
     if (!this.pendingServer) return; // picked the current server again: just cancel the pending switch
     this.osd(`Switching to ${this.serverName(id)}…`);
     try {
-      const stream = id === 'jellyfin' ? null : await this.resolveRemote(id, ep);
+      const stream = await this.resolveRemote(id, ep);
       if (seq !== this.serverSeq || loadSeq !== this.loadSeq || this.ctx?.episode !== ep || this.el.hidden) return;
-      const at = v.currentTime, wasPaused = v.paused;
+      const at = v.currentTime, wasPaused = v.paused && v.readyState >= 1 && !v.error;
       this.pendingServer = null;
       this.server = id;
       activeStreamingServer = id; // keep the show page's "Watch on" pick in sync
-      const loading = this.load(ep, { stream, at, keepTracked: true });
+      const loading = this.load(ep, { stream, at, keepTracked: true, startPaused: wasPaused });
       loadSeq = this.loadSeq;
       await loading;
-      if (wasPaused && loadSeq === this.loadSeq && !this.el.hidden) v.pause();
     } catch (e) {
       if (seq === this.serverSeq && loadSeq === this.loadSeq && !this.el.hidden) toast(`Couldn't switch to ${this.serverName(id)}: ${e.message}`, 'bad');
     } finally {
@@ -467,7 +465,7 @@ const Player = {
     }
   },
 
-  async afterStart() {
+  async afterStart({ startPaused = false } = {}) {
     const v = this.video;
     if(this.ctx?.watchCurrent&&!this.ctx.watchCurrent()){v.pause();return;}
     v.playbackRate = this.rate || App.settings.speed || 1;
@@ -475,7 +473,14 @@ const Player = {
     if(typeof WatchTogether!=='undefined'&&WatchTogether.active){v.pause();WatchTogether.started();}
     else if(this.casting){this.video.pause();this.tick();}
     else if (typeof Cast !== 'undefined' && (Cast.active || Cast.ready)) await Cast.sendCurrent().catch(error => { Cast.ready = false; Cast.active = false; this.casting = null; v.play().catch(() => {}); toast(error.message, 'bad'); });
-    else v.play().catch(error=>{if(!this.el.hidden){$p('p-spinner').hidden=true;toast('Couldn’t start playback: '+error.message,'bad');}});
+    else if (!startPaused) {
+      const loadSeq = this.loadSeq;
+      v.play().catch(error => {
+        if (error.name === 'AbortError' || loadSeq !== this.loadSeq || this.el.hidden) return;
+        $p('p-spinner').hidden = true;
+        toast('Couldn’t start playback: ' + error.message, 'bad');
+      });
+    }
     this.monitorStalls();
     if (this.subMode === 'text'&&!this.casting) this.attachTextSub(); // don't hold up the picture for subtitles
     this.report('start');
@@ -571,7 +576,7 @@ const Player = {
     this.video.removeAttribute('src');
     this.playSessionId = crypto.randomUUID().replace(/-/g, '');
     $p('p-spinner').hidden = false;this.wake();
-    try { await this.startStream(at); if (wasPaused) this.video.pause(); }
+    try { await this.startStream(at, { startPaused: wasPaused }); }
     catch (e) { toast(`Couldn't switch track: ${e.message}`, 'bad'); }
     this.buildMenus();
   },
@@ -907,7 +912,7 @@ const Player = {
     if (!this.ctx.remoteOnly && Jellyfin.connected()) Jellyfin.markPlayed(ep.Id).catch(() => {});
     ep.UserData = { ...(ep.UserData || {}), Played: true };
     // Library film/TV playback must never enter anime stats, lists, or social profiles.
-    if(!this.ctx.remoteOnly&&!App.isAnime(this.ctx.series?.Id))return;
+    if(!this.ctx.remoteOnly)return;
     // Local watch log for the profile's activity chart.
     try {
       const d = new Date(), k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -919,10 +924,8 @@ const Player = {
     } catch { /* optional */ }
     const m = this.ctx.match;
     const label = $p('p-track');
-    if (!this.ctx.remoteOnly) this.sendToTrakt(ep);
-    if (!this.ctx.remoteOnly && !App.isAnime(this.ctx.series?.Id)) return;
     if (!App.settings.autoTrack || !Tracker.loggedIn() || !m?.id || (this.ctx.season?.IndexNumber === 0)) return;
-    const num = this.ctx.movie ? 1 : this.ctx.remoteOnly ? Number(ep.IndexNumber) : relativeEpisodeNumber(ep, this.ctx.episodes);
+    const num = this.ctx.movie ? 1 : Number(ep.IndexNumber);
     if (!num) return;
     try {
       const r = await Tracker.setProgress(m.id, num, this.ctx.movie ? (m.episodes || 1) : m.episodes);
@@ -937,31 +940,6 @@ const Player = {
     }
   },
 
-  usesTrakt() {
-    if (this.ctx?.remoteOnly) return false;
-    const anime = App.isAnime(this.ctx.series?.Id);
-    return Trakt.loggedIn() && App.settings.traktTrack && (!anime || App.settings.traktAnime);
-  },
-
-  async sendToTrakt(ep) {
-    if (!this.usesTrakt() || this.ctx.season?.IndexNumber === 0) return;
-    const anime = App.isAnime(this.ctx.series?.Id);
-    try {
-      if (this.ctx.movie) await Trakt.markMovie(ep);
-      else await Trakt.markEpisodes(this.ctx.series, [ep]);
-      if (!anime) { const l = $p('p-track'); l.textContent = '✓ Trakt: marked watched'; l.classList.add('ok'); }
-      toast(`Trakt: ${this.ctx.movie ? ep.Name : `${this.ctx.series.Name} ${epLabel(ep).split(' — ')[0]}`} marked watched`, 'good');
-    } catch (e) { toast(`Trakt update failed: ${e.message}`, 'bad'); }
-  },
-
-  // Called when the Kitsu match finishes looking up after playback already started.
-  setMatch(match) {
-    if (!this.ctx) return;
-    this.ctx.match = match;
-    this.setTrackLabel();
-    if (!this.segments.length) this.loadSegments();
-  },
-
   setTrackLabel() {
     const l = $p('p-track'); l.classList.remove('ok');
     this.setTrackLabelText(l);
@@ -972,7 +950,7 @@ const Player = {
   },
   setTrackLabelText(l) {
     const m = this.ctx.match;
-    if (!this.ctx.remoteOnly && !App.isAnime(this.ctx.series?.Id)) l.textContent = this.usesTrakt() ? 'Tracking on Trakt' : '';
+    if (!this.ctx.remoteOnly) l.textContent = '';
     else if (!Tracker.loggedIn()) l.textContent = 'Not signed in to Kitsu or AniList';
     else if (m === undefined) l.textContent = 'Kitsu: looking up…';
     else if (!m?.id) l.textContent = this.ctx.movie ? 'Kitsu: no match for this movie' : 'Kitsu: no match for this season';

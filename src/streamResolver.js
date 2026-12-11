@@ -259,7 +259,7 @@ class StreamResolver {
         console.log('[StreamResolver] '+label+' player:', new URL(embed).hostname, audio);
         try {
           captureEnabled = true;
-          await loadAnikotoPage(win, embed);
+          await loadAnikotoPage(win, embed, provider.BASE + '/');
           const until = Date.now() + 12000;
           const visited = new Set([embed]);
           while (Date.now() < until) {
@@ -270,23 +270,25 @@ class StreamResolver {
               const play = document.querySelector('.jw-icon-display, .vjs-big-play-button, .play-button, .btn-play, video');
               let click;
               if (play && !play.dataset.anideckStarted) {
-                play.dataset.anideckStarted = '1';play.setAttribute('data-anideck-activate','1');
                 const r = play.getBoundingClientRect();
-                if (r.width && r.height) click = {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};
+                if (r.width && r.height) {
+                  play.dataset.anideckStarted = '1';
+                  click = {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};
+                }
               }
               const error = /can't find the file|file (?:was |has been )?(?:removed|deleted)|error code:\s*410/i.test(document.body?.innerText || '');
-              return {frame:frame?.src,click,error};
+              return {frame:frame?.src, parent:location.href,click,error};
             })()`);
             if (captured) return await completeStream(captured);
-            if (player.error) throw new Error('The embedded player reports this file is unavailable');
             if (player.frame && !visited.has(player.frame) && visited.size < 4) {
               visited.add(player.frame); allowedOrigins.add(new URL(player.frame).origin);
-              await loadAnikotoPage(win, player.frame);
+              await loadAnikotoPage(win, player.frame, player.parent);
             } else if (player.click) {
-              const activated=await evaluate(`(()=>{const el=document.querySelector('[data-anideck-activate="1"]');if(!el)return false;el.removeAttribute('data-anideck-activate');el.click();return true;})()`);
-              if(!activated){wc.sendInputEvent({type:'mouseMove',...player.click});
+              wc.sendInputEvent({type:'mouseMove',...player.click});
               wc.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...player.click});
-              wc.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...player.click});}
+              wc.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...player.click});
+            } else if (player.error) {
+              throw new Error('The embedded player reports this file is unavailable');
             }
             await new Promise(resolve => setTimeout(resolve, 100));
           }

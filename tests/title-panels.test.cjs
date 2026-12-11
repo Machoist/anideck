@@ -47,13 +47,13 @@ test('unloaded previews and different title or episode keys never transfer',()=>
 test('disconnected/replaced panels and incompatible tabs fail closed before any mutation',()=>{
  const f=fixture(),state=f.helper.prepare('anime',{id:1},'anime',{id:1,tab:'discussion'},true,f.root);f.panel.isConnected=false;assert.equal(f.helper.commit(state,'next'),false);f.panel.isConnected=true;f.freshButtons.pop();assert.equal(f.helper.commit(state,'next'),false);assert.equal(f.removed,false);assert.equal(f.appended.length,0);
 });
-test('retained show/anime panels bind new social content without reloading resolved artwork or collapsing the introduction',async()=>{
+test('retained catalog panels bind new social content and Jellyfin panels stay private without reloading resolved artwork or collapsing the introduction',async()=>{
  const appSource=fs.readFileSync(path.join(__dirname,'../src/app.js'),'utf8');
  for(const [name,end] of [['showAfter','  async movie('],['animeAfter','    const rows =']]){
   const calls={art:0,logo:0,story:0,related:0,social:0},story={dataset:{storyReady:'true'},expanded:true},related={dataset:{relatedReady:'true'}},nodes={'.detail-hero .hero-bg-img.on':{},'.detail-hero .hero-logo':{},'#title-story':story,'#related-box':related,'#show-social':{}};
   const a=appSource.indexOf(name==='animeAfter'?'  async animeAfter(':'  showAfter('),b=appSource.indexOf(end,a);let code=appSource.slice(a,b).trim();if(name==='animeAfter')code+='},';
   const method=vm.runInNewContext('({'+code+'}).'+name,{App:{paintSelection(){},params:{}},$:selector=>nodes[selector],TrackingRecovery:{bind(){}},checkRemoteEpisodes(){},upgradeBackdrop:()=>calls.art++,showLogo:()=>calls.logo++,enrichTitleStory:()=>{calls.story++;return Promise.resolve();},fillRelated:()=>calls.related++,fillSocial:()=>calls.social++,fillMissingThumbs(){}});
-  await method({id:'al:1',tab:'discussion'},1,{retainedTitle:true});assert.deepEqual(calls,{art:0,logo:0,story:0,related:0,social:1});assert.equal(story.expanded,true);
+  await method({id:'al:1',tab:'discussion'},1,{retainedTitle:true});assert.deepEqual(calls,{art:0,logo:0,story:0,related:0,social:name==='animeAfter'?1:0});assert.equal(story.expanded,true);
  }
 });
 test('late episode availability keeps its navigation mounted and reuses existing title artwork',async()=>{

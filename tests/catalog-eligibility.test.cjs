@@ -50,3 +50,16 @@ test('search results and filtered browse pages cannot contaminate the general Ra
  await Kitsu.browse({sort:'popular'});assert.deepEqual(Array.from(Kitsu.recentDiscovery(),x=>x.id),['2']);
  await Kitsu.searchWithGenres('Generated franchise');assert.deepEqual(Array.from(Kitsu.recentDiscovery(),x=>x.id),['2']);
 });
+
+test('search retains exactly mapped anime during AniList cooldown and still excludes music and unmapped titles',async()=>{
+ const {Kitsu,AniList,CatalogEligibility}=fixture();
+ Kitsu.call=async()=>({
+  data:[row(1),row(2,'music'),row(3)],
+  included:[mapping('m1','anilist/anime',1),mapping('m2','anilist/anime',2),mapping('m3','imdb/episodes','tt1234567')],
+ });
+ AniList.gql=async()=>{throw Object.assign(Error('Busy'),{status:429});};
+ assert.deepEqual(Array.from(await Kitsu.searchWithGenres('Anime'),x=>x.id),['1']);
+ assert.equal(CatalogEligibility.cache.has('al:1'),false);
+ AniList.gql=async()=>({byId:{media:[]}});
+ assert.deepEqual(Array.from(await Kitsu.searchWithGenres('Anime')),[]);
+});
