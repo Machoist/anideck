@@ -3163,6 +3163,18 @@ button.ad3-pill:hover { background: rgba(255,255,255,.08); color: var(--text); }
 .m-num { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 7px; background: rgba(255,255,255,.08); font: 700 11.5px var(--font); color: rgba(255,255,255,.7); font-variant-numeric: tabular-nums; }
 .player .menu button.on .m-num { background: var(--accent); color: var(--on-accent, #111); }
 .m-tag { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: rgba(90,209,154,.14); color: #5ad19a; }
+.player #p-sub-menu {
+  width: min(320px, calc(100vw - 24px));
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-x: hidden;
+}
+.player #p-sub-menu button {
+  min-width: 0;
+  padding-block: 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 /* speed: a grid of chips, with 1.0× marked as normal */
 .player #p-speed-menu { grid-template-columns: repeat(4, minmax(0, 1fr)); min-width: 260px; gap: 6px; }
 .player #p-speed-menu .menu-h { grid-column: 1 / -1; }
