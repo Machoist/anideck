@@ -38,7 +38,7 @@ User-authorized external assignments reviewed/integrated: Claude native profile-
 | Tracking/import | AniList original values user-confirmed; Kitsu new-entry/progress import and Tokyo Revengers 6.5 score save verified | Future natural AniList progress advance and broader ordinary-save/readback checks; preserve provider status/score. Do not fabricate watched progress. |
 | Recovery | Isolated second-window recovery verified | Physical second-device sign-in/profile acceptance. |
 | Notifications/Social | Backend permissions/consent and isolated UI checks pass | Real OS delivery and two-account request/accept/decline/notification timing; Gio testing deferred. |
-| Releases | Manual stable-GitHub notice flow implemented/tested | Acceptance against a future actual stable release. No automatic downloads or release publication authorization. |
+| Releases | Windows x64 [1.0.1](https://github.com/Machoist/anideck/releases/tag/v1.0.1) published through the Windows-only workflow. Its public feed matched the installer, and an updater-enabled 1.0.0 baseline installed 1.0.1 and relaunched on a clean [Windows runner](https://github.com/Machoist/anideck/actions/runs/48999780385). | The originally published Windows 1.0.0 needs a one-time manual install. Apple Silicon and Intel builds remain [manual Mac test downloads](https://github.com/Machoist/anideck/actions/runs/48999312632#artifacts). |
 
 ## Explicitly deferred
 
