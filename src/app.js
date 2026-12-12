@@ -1782,6 +1782,11 @@ function applyAppearance() {
 
 // What's new, shown in Settings → About and once after each update.
 const CHANGELOG = [
+  { v:'1.0.1', revision:'1', items:[
+    'Windows can download and install future stable updates from inside AniDeck.',
+    'Jellyfin connection settings and episode resume points persist after restarting AniDeck.',
+    'My Library keeps Jellyfin browsing and playback together, and the startup animation loops until AniDeck is ready.'
+  ]},
   { v:'1.0.0', revision:'2026-10-26.8', items:[
     'Make your profile yours with a banner, formatted About me and an optional local-time display.',
     'Choose friends-only messaging, consent-based message requests, or pause incoming messages.',
