@@ -1,23 +1,24 @@
-# Builds the Windows and signed universal Mac installers before publishing a stable release.
-name: Release
+name: Windows stable release
 
 on:
-  push:
-    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable version (for example, 1.0.1)
+        required: true
+        type: string
 
 permissions:
   contents: read
 
+concurrency:
+  group: windows-stable-release
+  cancel-in-progress: false
+
 jobs:
   build:
-    strategy:
-      matrix:
-        include:
-          - os: windows-latest
-            platform: windows
-          - os: macos-15
-            platform: mac
-    runs-on: ${{ matrix.os }}
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -25,40 +26,45 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - name: Set stable version from tag
+      - name: Set the package version
         shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          node -e 'const semver=require("semver"), tag=process.env.GITHUB_REF_NAME; if (!semver.valid(tag) || semver.prerelease(tag)) process.exit(1)'
-          npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+          node -e 'const s=require("semver"); const v=process.env.VERSION; if (s.valid(v)!==v || s.prerelease(v)) throw Error("Expected a stable version in major.minor.patch format");'
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
       - run: npm test
       - name: Build Windows installer
-        if: matrix.platform == 'windows'
         run: npx electron-builder --win --x64 --publish never
-      - name: Build signed and notarized macOS update
-        if: matrix.platform == 'mac'
+      - name: Verify update feed matches the installer
+        shell: bash
         env:
-          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          VERSION: ${{ inputs.version }}
         run: |
-          : "${CSC_LINK:?macOS Developer ID certificate is required}"
-          : "${APPLE_ID:?Apple ID is required for notarization}"
-          : "${APPLE_APP_SPECIFIC_PASSWORD:?Apple app-specific password is required}"
-          : "${APPLE_TEAM_ID:?Apple team ID is required}"
-          npx electron-builder --mac zip --universal --publish never --config.forceCodeSigning=true
-          codesign --verify --deep --strict "dist/mac-universal/AniDeck.app"
-          spctl --assess --type execute "dist/mac-universal/AniDeck.app"
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const { createHash } = require('node:crypto');
+          const { load } = require('js-yaml');
+          const version = process.env.VERSION;
+          const installer = `AniDeck-Setup-${version}.exe`;
+          const feed = load(fs.readFileSync('dist/latest.yml', 'utf8'));
+          const data = fs.readFileSync('dist/' + installer);
+          const hash = createHash('sha512').update(data).digest('base64');
+          assert.equal(feed.version, version);
+          assert.equal(feed.path, installer);
+          assert.equal(feed.sha512, hash);
+          assert(feed.files.some(file => file.url === installer && file.sha512 === hash && file.size === data.length));
+          assert(fs.statSync('dist/' + installer + '.blockmap').size > 0);
+          NODE
       - uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.platform }}
+          name: windows-stable
           if-no-files-found: error
           path: |
-            dist/AniDeck-*.exe
-            dist/AniDeck-*.zip
-            dist/*.blockmap
-            dist/latest*.yml
+            dist/AniDeck-Setup-*.exe
+            dist/AniDeck-Setup-*.exe.blockmap
+            dist/latest.yml
 
   publish:
     needs: build
@@ -68,13 +74,14 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: release-*
-          merge-multiple: true
+          name: windows-stable
           path: dist
-      - name: Publish stable release with both update feeds
+      - name: Publish the installer and update feed
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
         run: |
-          test -s dist/latest.yml
-          test -s dist/latest-mac.yml
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          installer="AniDeck-Setup-$VERSION.exe"
+          gh release create "v$VERSION" "dist/$installer" "dist/$installer.blockmap" dist/latest.yml \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes \
+            --notes "Windows x64 stable installer and in-app update feed. macOS builds are manual downloads from the Mac test build workflow."
