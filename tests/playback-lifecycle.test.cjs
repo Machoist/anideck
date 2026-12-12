@@ -82,3 +82,23 @@ test('switching away from a failed stream starts the replacement',async()=>{
  await switching;
  assert.equal(loads[0].options.startPaused,false);
 });
+
+test('HLS uses adaptive startup and can select quality above the player viewport', async () => {
+  class HlsFixture {
+    static Events = { MANIFEST_PARSED: 'manifest', ERROR: 'error' };
+    static isSupported() { return true; }
+    constructor(config) {
+      this.config = config;
+      this.handlers = new Map();
+    }
+    on(event, handler) { this.handlers.set(event, handler); }
+    loadSource() {}
+    attachMedia() { this.handlers.get('manifest')(); }
+  }
+  const { p } = player({ window: { Hls: HlsFixture }, Hls: HlsFixture, setTimeout, clearTimeout });
+  p.video = { removeEventListener() {} };
+  await p.attachSource('https://media.test/stream.m3u8', 20);
+  assert.equal(p.hls.config.startLevel, -1);
+  assert.equal(p.hls.config.capLevelToPlayerSize, false);
+  assert.equal(p.hls.config.startPosition, 20);
+});

@@ -347,7 +347,7 @@ const Player = {
       this.sourceCancel=cancel;
       timer=setTimeout(()=>finish(new Error('Video initialization timed out. Try another server.')),20000);
       if(isHLS&&window.Hls&&Hls.isSupported()){
-        const hls=this.hls=new Hls({maxBufferLength:30,maxMaxBufferLength:60,maxBufferSize:60*1000*1000,backBufferLength:60,startPosition:startAt>5?startAt:-1,startFragPrefetch:true,maxStarvationDelay:2,startLevel:0,capLevelToPlayerSize:true});
+        const hls=this.hls=new Hls({maxBufferLength:30,maxMaxBufferLength:60,maxBufferSize:60*1000*1000,backBufferLength:60,startPosition:startAt>5?startAt:-1,startFragPrefetch:true,maxStarvationDelay:2,startLevel:-1,capLevelToPlayerSize:false});
         let retries=0;
         hls.on(Hls.Events.MANIFEST_PARSED,()=>seq===this.loadSeq?finish():cancel());
         hls.on(Hls.Events.ERROR,(_event,data)=>{
