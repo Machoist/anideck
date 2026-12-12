@@ -1,0 +1,117 @@
+name: Verify Windows stable update
+on:
+  push:
+    branches: [codex/verify-windows-stable-update]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      TARGET_VERSION: '1.0.1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Build an updater-enabled 1.0.0 baseline
+        shell: bash
+        run: |
+          npm version 1.0.0 --no-git-tag-version --allow-same-version
+          npx electron-builder --win --x64 --publish never
+      - name: Install the baseline in the disposable runner
+        shell: pwsh
+        run: |
+          $installer = Start-Process ./dist/AniDeck-Setup-1.0.0.exe -ArgumentList '/S' -PassThru -Wait
+          if ($installer.ExitCode -ne 0) { throw "Baseline installer exited $($installer.ExitCode)" }
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\AniDeck\AniDeck.exe'
+          if (!(Test-Path $exe)) { throw "Baseline was not installed at $exe" }
+          Get-Process AniDeck -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Process $exe -ArgumentList '--remote-debugging-port=9222'
+      - name: Detect the public release and install via AniDeck IPC
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { setTimeout as sleep } from 'node:timers/promises';
+          const version = process.env.TARGET_VERSION;
+          const api = 'https://api.github.com/repos/Machoist/anideck/releases/latest';
+          let release;
+          for (let attempt = 0; attempt < 48; attempt++) {
+            const result = await fetch(api, { headers: { 'Cache-Control': 'no-cache' }, signal: AbortSignal.timeout(15000) });
+            if (result.ok) release = await result.json();
+            if (release?.tag_name === 'v' + version) break;
+            await sleep(10000);
+          }
+          assert.equal(release?.tag_name, 'v' + version, 'Target version was not publicly released');
+          assert(release.assets.some(asset => asset.name === 'latest.yml'));
+          let windowTarget;
+          for (let attempt = 0; attempt < 30; attempt++) {
+            const tabs = await fetch('http://127.0.0.1:9222/json/list').then(r => r.json()).catch(() => []);
+            windowTarget = tabs.find(tab => tab.type === 'page' && /index\.html/.test(tab.url));
+            if (windowTarget) break;
+            await sleep(2000);
+          }
+          assert(windowTarget, 'AniDeck renderer did not open');
+          const ws = new WebSocket(windowTarget.webSocketDebuggerUrl);
+          await new Promise((resolve, reject) => {
+            ws.addEventListener('open', resolve, { once: true });
+            ws.addEventListener('error', reject, { once: true });
+          });
+          let id = 0;
+          function evaluate(expression, allowExit = false) {
+            return new Promise((resolve, reject) => {
+              const expectedId = ++id;
+              const timeout = setTimeout(() => reject(Error('Timed out: ' + expression)), 150000);
+              ws.addEventListener('message', event => {
+                const response = JSON.parse(event.data);
+                if (response.id !== expectedId) return;
+                clearTimeout(timeout);
+                if (response.error || response.result.exceptionDetails) reject(Error(JSON.stringify(response)));
+                else resolve(response.result.result.value);
+              });
+              ws.addEventListener('close', () => {
+                clearTimeout(timeout);
+                if (allowExit) resolve(true);
+                else reject(Error('AniDeck closed before completing ' + expression));
+              }, { once: true });
+              ws.send(JSON.stringify({ id: expectedId, method: 'Runtime.evaluate', params: {
+                expression, awaitPromise: true, returnByValue: true
+              } }));
+            });
+          }
+          assert.equal(await evaluate('window.native.version()'), '1.0.0');
+          let state;
+          for (let attempt = 0; attempt < 7; attempt++) {
+            state = await evaluate('window.native.checkUpdate()');
+            if (state.canInstall) break;
+            await sleep(11000);
+          }
+          console.log('AniDeck update state:', state);
+          assert.equal(state.state, 'available');
+          assert.equal(state.version, version);
+          assert.equal(state.canInstall, true);
+          assert.equal(await evaluate('window.native.installUpdate()', true), true);
+          ws.close();
+          NODE
+      - name: Verify the new executable and automatic relaunch
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\AniDeck\AniDeck.exe'
+          $version = $null
+          $process = $null
+          for ($attempt = 0; $attempt -lt 90; $attempt++) {
+            if (Test-Path $exe) {
+              $version = (Get-Item $exe).VersionInfo.ProductVersion
+              $process = Get-Process AniDeck -ErrorAction SilentlyContinue | Where-Object Path -eq $exe
+              if (($version -eq $env:TARGET_VERSION) -and $process) { break }
+            }
+            Start-Sleep -Seconds 2
+          }
+          if ($version -ne $env:TARGET_VERSION -or !$process) {
+            throw "Update or relaunch failed. Installed executable version: $version"
+          }
+          Write-Host "AniDeck updated to $version and relaunched."
