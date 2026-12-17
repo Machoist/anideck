@@ -103,4 +103,8 @@ jobs:
           "$tool/bin/duoctl" open
           wait_for_marker ANIDECK_DUO_CLOSE
           "$tool/bin/duoctl" close
+          wait_for_marker ANIDECK_DUO_TITLE_OPEN
+          "$tool/bin/duoctl" open
+          wait_for_marker ANIDECK_DUO_TITLE_CLOSE
+          "$tool/bin/duoctl" close
           wait "$pid"

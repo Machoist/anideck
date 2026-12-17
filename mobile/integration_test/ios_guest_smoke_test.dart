@@ -1,11 +1,23 @@
+import 'dart:convert';
+
+import 'package:anideck_mobile/animation_catalog.dart';
 import 'package:anideck_mobile/main.dart';
 import 'package:anideck_mobile/provider_browser.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter/widgets.dart'
-    show EditableText, EditableTextState, View;
+    show
+        EditableText,
+        EditableTextState,
+        Navigator,
+        Scrollable,
+        ScrollableState,
+        View;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:material_ui/material_ui.dart' show MaterialPageRoute;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -106,6 +118,88 @@ void main() {
       expect(tester.state<EditableTextState>(field), same(fieldState));
       expect(fieldState.widget.controller.text, draft);
       await verifyKeyboard();
+
+      fieldState.widget.focusNode.unfocus();
+      final episodeCatalog = AnimationCatalog(
+        client: MockClient((request) async {
+          expect(request.url.path, '/shows/37196/episodes');
+          return http.Response(
+            jsonEncode([
+              for (var number = 1; number <= 36; number++)
+                {
+                  'id': number,
+                  'name': 'Chapter $number',
+                  'season': 1,
+                  'number': number,
+                },
+            ]),
+            200,
+          );
+        }),
+      );
+      addTearDown(episodeCatalog.close);
+      const title = AnimationTitle(
+        id: 37196,
+        name: 'Invincible',
+        year: '2021',
+        channel: 'Prime Video',
+        synopsis: '',
+      );
+      Navigator.of(tester.element(catalog)).push<void>(
+        MaterialPageRoute(
+          builder: (_) =>
+              AnimationDetails(title: title, catalog: episodeCatalog),
+        ),
+      );
+      final detail = find.byType(AnimationDetails);
+      await waitFor([find.text('Chapter 1')]);
+      await tester.pumpAndSettle();
+      final detailState = tester.state(detail);
+      final guide = find.descendant(
+        of: detail,
+        matching: find.byType(Scrollable),
+      );
+      final position = tester.state<ScrollableState>(guide).position;
+      final episode = find.text('Chapter 15');
+      await tester.ensureVisible(episode);
+      await tester.pumpAndSettle();
+      final offset = position.pixels;
+      expect(offset, greaterThan(300));
+      double detailWidth() {
+        final view = View.of(tester.element(detail));
+        return view.physicalSize.width / view.devicePixelRatio;
+      }
+
+      void verifyGuide() {
+        expect(tester.state(detail), same(detailState));
+        expect(tester.widget<AnimationDetails>(detail).title.id, title.id);
+        expect(find.text(title.name), findsOneWidget);
+        expect(tester.state<ScrollableState>(guide).position, same(position));
+        expect(position.pixels, closeTo(offset, 2));
+        expect(episode.hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        debugPrint(
+          'ANIDECK_DUO_GUIDE width=${detailWidth()} offset=${position.pixels}',
+        );
+      }
+
+      verifyGuide();
+      debugPrint('ANIDECK_DUO_TITLE_OPEN');
+      await waitForCondition(
+        () => detailWidth() > outerWidth + 100,
+        'Expected the open episode guide to move to the inner display',
+        timeout: const Duration(seconds: 90),
+      );
+      await tester.pumpAndSettle();
+      verifyGuide();
+      debugPrint('ANIDECK_DUO_TITLE_CLOSE');
+      await waitForCondition(
+        () => (detailWidth() - outerWidth).abs() < 2,
+        'Expected the open episode guide to return to the cover display',
+        timeout: const Duration(seconds: 90),
+      );
+      await tester.pumpAndSettle();
+      verifyGuide();
     }
   }, skip: defaultTargetPlatform != TargetPlatform.iOS);
 }
