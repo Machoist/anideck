@@ -17,8 +17,13 @@ permissions:
 
 jobs:
   ios:
+    name: iOS simulator (${{ matrix.device }})
     runs-on: xcode-27
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ${{ fromJSON((github.event_name == 'pull_request' || inputs.iphone_duo) && '["standard","duo"]' || '["standard"]') }}
     defaults:
       run:
         working-directory: mobile
@@ -42,6 +47,7 @@ jobs:
       - name: Build for iPhone simulator
         run: flutter build ios --simulator --debug --no-pub --dart-define=ANIDECK_DIAGNOSTICS=false
       - name: Boot an available iPhone simulator
+        if: matrix.device == 'standard'
         id: simulator
         run: |
           defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
@@ -51,11 +57,14 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
       - name: Verify native app metadata and guest startup
+        if: matrix.device == 'standard'
+        timeout-minutes: 12
         env:
           IPHONE_SIMULATOR: ${{ steps.simulator.outputs.udid }}
         run: flutter test --no-pub integration_test/ios_guest_smoke_test.dart -d "$IPHONE_SIMULATOR"
       - name: Verify iPhone Duo guest startup
-        if: ${{ !cancelled() && steps.simulator.outputs.udid != '' && (github.event_name == 'pull_request' || inputs.iphone_duo) }}
+        if: matrix.device == 'duo'
+        timeout-minutes: 15
         run: |
           sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
           if ! awk -v sdk="$sdk" 'BEGIN { split(sdk, v, "."); exit !(v[1] > 27 || (v[1] == 27 && v[2] >= 1)) }'; then
@@ -67,7 +76,7 @@ jobs:
             echo "::error::No available iPhone Duo simulator on this runner."
             exit 1
           fi
-          xcrun simctl shutdown "${{ steps.simulator.outputs.udid }}"
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
           export DUOCTL_UDID="$udid"
