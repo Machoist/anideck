@@ -218,6 +218,13 @@ void main() {
       await tester.pump();
     }
 
+    final detailScroll = find.descendant(
+      of: detail,
+      matching: find.byType(Scrollable),
+    );
+    final scrollPosition = tester.state<ScrollableState>(detailScroll).position;
+    scrollPosition.jumpTo(scrollPosition.minScrollExtent);
+    await tester.pumpAndSettle();
     await tapText('Add to My list');
     await waitFor([find.text('Remove from My list')]);
     navigator.pop();
