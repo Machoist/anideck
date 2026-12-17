@@ -23,8 +23,12 @@ void main() {
     await tester.pumpWidget(const AniDeckMobile(onboarding: true));
     final guest = find.text('Continue without an account');
     final catalog = find.byType(ProviderBrowser);
-    Future<void> waitForCondition(bool Function() ready, String reason) async {
-      final deadline = DateTime.now().add(const Duration(seconds: 15));
+    Future<void> waitForCondition(
+      bool Function() ready,
+      String reason, {
+      Duration timeout = const Duration(seconds: 15),
+    }) async {
+      final deadline = DateTime.now().add(timeout);
       while (!ready() && DateTime.now().isBefore(deadline)) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 100)),
@@ -50,14 +54,17 @@ void main() {
     expect(find.text('Search anime and animation'), findsOneWidget);
     final field = find.byType(EditableText);
     final searchButton = find.text('Search');
-    final view = View.of(tester.element(field));
-    double width() => view.physicalSize.width / view.devicePixelRatio;
+    double width() {
+      final view = View.of(tester.element(field));
+      return view.physicalSize.width / view.devicePixelRatio;
+    }
+
     Future<void> verifyKeyboard() async {
       await tester.ensureVisible(field);
       await tester.tap(field);
       await tester.pumpAndSettle();
       await waitForCondition(
-        () => view.viewInsets.bottom > 0,
+        () => View.of(tester.element(field)).viewInsets.bottom > 0,
         'Expected the iOS software keyboard to be visible',
       );
       expect(tester.widget<EditableText>(field).focusNode.hasFocus, isTrue);
@@ -73,10 +80,19 @@ void main() {
       final outerWidth = width();
       final fieldState = tester.state<EditableTextState>(field);
       fieldState.widget.controller.text = draft;
-      debugPrint('ANIDECK_DUO_OPEN');
+      debugPrint('ANIDECK_DUO_OPEN coverWidth=$outerWidth');
+      double latestWidth = outerWidth;
       await waitForCondition(
-        () => width() > outerWidth + 100,
+        () {
+          final observed = width();
+          if (latestWidth != observed) {
+            debugPrint('ANIDECK_DUO_WIDTH $observed');
+            latestWidth = observed;
+          }
+          return observed > outerWidth + 100;
+        },
         'Expected the Duo to expand to the inner display',
+        timeout: const Duration(seconds: 90),
       );
       expect(tester.state<EditableTextState>(field), same(fieldState));
       expect(fieldState.widget.controller.text, draft);
@@ -85,6 +101,7 @@ void main() {
       await waitForCondition(
         () => (width() - outerWidth).abs() < 2,
         'Expected the Duo to return to the outer display',
+        timeout: const Duration(seconds: 90),
       );
       expect(tester.state<EditableTextState>(field), same(fieldState));
       expect(fieldState.widget.controller.text, draft);
