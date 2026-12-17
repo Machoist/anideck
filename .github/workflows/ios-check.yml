@@ -19,7 +19,7 @@ jobs:
   ios:
     name: iOS simulator (${{ matrix.device }})
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -44,8 +44,6 @@ jobs:
           xcodebuild -version
           test "$(flutter --version --machine | jq -r .frameworkRevision)" = "$FLUTTER_REVISION"
           flutter pub get --enforce-lockfile
-      - name: Build for iPhone simulator
-        run: flutter build ios --simulator --debug --no-pub --dart-define=ANIDECK_DIAGNOSTICS=false
       - name: Boot an available iPhone simulator
         if: matrix.device == 'standard'
         id: simulator
@@ -58,13 +56,13 @@ jobs:
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
       - name: Verify native app metadata and guest startup
         if: matrix.device == 'standard'
-        timeout-minutes: 12
+        timeout-minutes: 25
         env:
           IPHONE_SIMULATOR: ${{ steps.simulator.outputs.udid }}
-        run: flutter test --no-pub integration_test/ios_guest_smoke_test.dart -d "$IPHONE_SIMULATOR"
+        run: flutter test --no-pub --dart-define=ANIDECK_DIAGNOSTICS=false integration_test/ios_guest_smoke_test.dart -d "$IPHONE_SIMULATOR"
       - name: Verify iPhone Duo guest startup
         if: matrix.device == 'duo'
-        timeout-minutes: 15
+        timeout-minutes: 32
         run: |
           sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
           if ! awk -v sdk="$sdk" 'BEGIN { split(sdk, v, "."); exit !(v[1] > 27 || (v[1] == 27 && v[2] >= 1)) }'; then
@@ -86,9 +84,9 @@ jobs:
           "$tool/bin/duoctl" close
           "$tool/bin/duoctl" rotate portrait
           log="$RUNNER_TEMP/anideck-duo.log"
-          flutter test --no-pub --reporter expanded --dart-define=ANIDECK_TEST_DUO_FOLD=true integration_test/ios_guest_smoke_test.dart -d "$udid" >"$log" 2>&1 &
+          flutter test --no-pub --reporter expanded --dart-define=ANIDECK_DIAGNOSTICS=false --dart-define=ANIDECK_TEST_DUO_FOLD=true integration_test/ios_guest_smoke_test.dart -d "$udid" > >(tee "$log") 2>&1 &
           pid=$!
-          trap 'status=$?; kill "$pid" 2>/dev/null || true; cat "$log"; exit "$status"' EXIT
+          trap 'status=$?; kill "$pid" 2>/dev/null || true; exit "$status"' EXIT
           wait_for_marker() {
             until grep -q "$1" "$log"; do
               kill -0 "$pid" 2>/dev/null || return 1
