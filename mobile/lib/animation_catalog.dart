@@ -257,7 +257,12 @@ class _CatalogWatchlistPageState extends State<CatalogWatchlistPage> {
   final _watchlist = CatalogWatchlist.instance;
   late var _titles = _watchlist.titles();
 
-  void _reload() => setState(() => _titles = _watchlist.titles());
+  void _reload() {
+    final titles = _watchlist.titles();
+    setState(() {
+      _titles = titles;
+    });
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -335,7 +340,11 @@ class _AnimationDetailsState extends State<AnimationDetails> {
     setState(() => _saving = true);
     try {
       await widget.watchlist!.setSaved(widget.title, saved);
-      if (mounted) setState(() => _saved = Future.value(saved));
+      if (mounted) {
+        setState(() {
+          _saved = Future.value(saved);
+        });
+      }
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -412,9 +421,12 @@ class _AnimationDetailsState extends State<AnimationDetails> {
                     builder: (context, snapshot) {
                       if (snapshot.hasError) {
                         return TextButton(
-                          onPressed: () => setState(
-                            () => _saved = widget.watchlist!.contains(title.id),
-                          ),
+                          onPressed: () {
+                            final saved = widget.watchlist!.contains(title.id);
+                            setState(() {
+                              _saved = saved;
+                            });
+                          },
                           child: const Text('Retry loading My list'),
                         );
                       }
@@ -442,9 +454,12 @@ class _AnimationDetailsState extends State<AnimationDetails> {
                   builder: (context, snapshot) {
                     if (snapshot.hasError) {
                       return TextButton(
-                        onPressed: () => setState(
-                          () => _episodes = widget.catalog.episodes(title.id),
-                        ),
+                        onPressed: () {
+                          final episodes = widget.catalog.episodes(title.id);
+                          setState(() {
+                            _episodes = episodes;
+                          });
+                        },
                         child: const Text('Couldn’t load episodes. Try again'),
                       );
                     }
