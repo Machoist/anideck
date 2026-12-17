@@ -9,6 +9,7 @@ import 'account_service.dart';
 import 'anilist_page.dart';
 import 'anilist_service.dart' show AniListVault;
 import 'local_library.dart';
+import 'mobile_platform.dart';
 
 const _accent = Color(0xffbba5ff);
 const _muted = Color(0xffb4afc2);
@@ -363,6 +364,10 @@ class _OnboardingFlowState extends State<OnboardingFlow>
     _savedWarning = !await widget.remember('guest');
     if (!mounted) return;
     setState(() => _busy = false);
+    if (isIosPreview && !_savedWarning) {
+      widget.onFinished();
+      return;
+    }
     await _go(OnboardingStep.aniList);
   }
 
@@ -535,32 +540,33 @@ class _OnboardingFlowState extends State<OnboardingFlow>
     _body(
       'Find something to watch, keep your list and pick up where you left off. Your list and playback progress stay on this device, with or without an account.',
     ),
-    const SizedBox(height: 28),
-    Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xff383049), Color(0xff201e2b)],
-        ),
-        border: Border.all(color: const Color(0xff514660)),
-        borderRadius: BorderRadius.circular(24),
-      ),
-      child: const Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(Icons.key_rounded, color: _accent),
-          SizedBox(width: 14),
-          Expanded(
-            child: Text(
-              'An AniDeck profile is optional. It comes with a private key that lets you sign in on another device. AniDeck keeps the key in this phone’s secure storage and never shows or copies it unless you ask in Your account.',
-              style: TextStyle(height: 1.5, color: Color(0xffd9d2e6)),
-            ),
+    if (!isIosPreview) const SizedBox(height: 28),
+    if (!isIosPreview)
+      Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xff383049), Color(0xff201e2b)],
           ),
-        ],
+          border: Border.all(color: const Color(0xff514660)),
+          borderRadius: BorderRadius.circular(24),
+        ),
+        child: const Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(Icons.key_rounded, color: _accent),
+            SizedBox(width: 14),
+            Expanded(
+              child: Text(
+                'An AniDeck profile is optional. It comes with a private key that lets you sign in on another device. AniDeck keeps the key in this phone’s secure storage and never shows or copies it unless you ask in Your account.',
+                style: TextStyle(height: 1.5, color: Color(0xffd9d2e6)),
+              ),
+            ),
+          ],
+        ),
       ),
-    ),
   ];
 
   /// Pinned below the scrolling welcome so all three choices, including
@@ -570,25 +576,27 @@ class _OnboardingFlowState extends State<OnboardingFlow>
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       _status(),
-      _wide(
-        FilledButton.icon(
-          key: const ValueKey('onboarding-create'),
-          onPressed: _busy ? null : () => _go(OnboardingStep.create),
-          icon: const Icon(Icons.person_add_alt_rounded),
-          label: const Text('Create AniDeck profile'),
+      if (!isIosPreview) ...[
+        _wide(
+          FilledButton.icon(
+            key: const ValueKey('onboarding-create'),
+            onPressed: _busy ? null : () => _go(OnboardingStep.create),
+            icon: const Icon(Icons.person_add_alt_rounded),
+            label: const Text('Create AniDeck profile'),
+          ),
         ),
-      ),
-      const SizedBox(height: 12),
-      _wide(
-        FilledButton.tonalIcon(
-          key: const ValueKey('onboarding-sign-in'),
-          style: FilledButton.styleFrom(minimumSize: const Size(48, 52)),
-          onPressed: _busy ? null : () => _go(OnboardingStep.signIn),
-          icon: const Icon(Icons.login_rounded),
-          label: const Text('Sign in with private key'),
+        const SizedBox(height: 12),
+        _wide(
+          FilledButton.tonalIcon(
+            key: const ValueKey('onboarding-sign-in'),
+            style: FilledButton.styleFrom(minimumSize: const Size(48, 52)),
+            onPressed: _busy ? null : () => _go(OnboardingStep.signIn),
+            icon: const Icon(Icons.login_rounded),
+            label: const Text('Sign in with private key'),
+          ),
         ),
-      ),
-      const SizedBox(height: 12),
+        const SizedBox(height: 12),
+      ],
       _wide(
         OutlinedButton.icon(
           key: const ValueKey('onboarding-skip'),
@@ -601,12 +609,13 @@ class _OnboardingFlowState extends State<OnboardingFlow>
           label: const Text('Continue without an account'),
         ),
       ),
-      const SizedBox(height: 16),
-      const Text(
-        'You can set up an account any time from the profile icon on Home.',
-        textAlign: TextAlign.center,
-        style: TextStyle(color: Color(0xff8f899e), fontSize: 12, height: 1.5),
-      ),
+      if (!isIosPreview) const SizedBox(height: 16),
+      if (!isIosPreview)
+        const Text(
+          'You can set up an account any time from the profile icon on Home.',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: Color(0xff8f899e), fontSize: 12, height: 1.5),
+        ),
     ],
   );
 
@@ -703,7 +712,9 @@ class _OnboardingFlowState extends State<OnboardingFlow>
     return [
       _eyebrow(profile == null ? 'YOU’RE ALL SET' : 'SIGNED IN'),
       _title(
-        profile == null
+        isIosPreview
+            ? 'Your list works on this device without an account.'
+            : profile == null
             ? 'Ready when you are.'
             : 'Welcome, @${profile.handle}.',
       ),
@@ -721,58 +732,64 @@ class _OnboardingFlowState extends State<OnboardingFlow>
             style: TextStyle(color: _warning, height: 1.45),
           ),
         ),
-      const SizedBox(height: 28),
-      Container(
-        padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(
-          color: const Color(0xff211e2b),
-          border: Border.all(color: const Color(0xff383141)),
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.sync_rounded, color: _accent),
-                const SizedBox(width: 10),
-                const Expanded(
-                  child: Text(
-                    'Connect AniList',
-                    style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+      if (!isIosPreview) const SizedBox(height: 28),
+      if (!isIosPreview)
+        Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: const Color(0xff211e2b),
+            border: Border.all(color: const Color(0xff383141)),
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.sync_rounded, color: _accent),
+                  const SizedBox(width: 10),
+                  const Expanded(
+                    child: Text(
+                      'Connect AniList',
+                      style: TextStyle(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                   ),
-                ),
-                Chip(
-                  label: const Text('Optional'),
-                  labelStyle: const TextStyle(fontSize: 11),
-                  visualDensity: VisualDensity.compact,
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            const Text(
-              'See your AniList list and make reviewed edits from AniDeck. You can connect any time from the sync icon on Home.',
-              style: TextStyle(height: 1.5, color: Color(0xffd9d2e6)),
-            ),
-            const SizedBox(height: 18),
-            _wide(
-              FilledButton.icon(
-                key: const ValueKey('onboarding-anilist'),
-                onPressed: _connectAniList,
-                icon: const Icon(Icons.link_rounded),
-                label: const Text('Connect AniList'),
+                  Chip(
+                    label: const Text('Optional'),
+                    labelStyle: const TextStyle(fontSize: 11),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ],
               ),
-            ),
-          ],
+              const SizedBox(height: 10),
+              const Text(
+                'See your AniList list and make reviewed edits from AniDeck. You can connect any time from the sync icon on Home.',
+                style: TextStyle(height: 1.5, color: Color(0xffd9d2e6)),
+              ),
+              const SizedBox(height: 18),
+              _wide(
+                FilledButton.icon(
+                  key: const ValueKey('onboarding-anilist'),
+                  onPressed: _connectAniList,
+                  icon: const Icon(Icons.link_rounded),
+                  label: const Text('Connect AniList'),
+                ),
+              ),
+            ],
+          ),
         ),
-      ),
       const SizedBox(height: 12),
       _wide(
         OutlinedButton(
           key: const ValueKey('onboarding-done'),
           style: OutlinedButton.styleFrom(minimumSize: const Size(48, 52)),
           onPressed: widget.onFinished,
-          child: const Text('Not now — go to AniDeck'),
+          child: Text(
+            isIosPreview ? 'Go to AniDeck' : 'Not now — go to AniDeck',
+          ),
         ),
       ),
     ];

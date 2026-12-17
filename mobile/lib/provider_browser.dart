@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import 'poster_artwork.dart';
+import 'animation_catalog.dart';
 
 import 'player_preview.dart';
 import 'providers/anikoto_catalog.dart';
@@ -10,14 +11,19 @@ import 'providers/provider_playback.dart';
 import 'local_library.dart';
 
 class ProviderBrowser extends StatefulWidget {
-  const ProviderBrowser({super.key});
+  const ProviderBrowser({super.key, this.officialOnly = false});
+
+  final bool officialOnly;
   @override
   State<ProviderBrowser> createState() => _ProviderBrowserState();
 }
 
 class _ProviderBrowserState extends State<ProviderBrowser> {
-  final _catalog = AnikotoCatalog(), _query = TextEditingController();
+  late final _catalog = widget.officialOnly ? null : AnikotoCatalog();
+  final _query = TextEditingController();
   final _queryFocus = FocusNode();
+  final _animationCatalog = AnimationCatalog();
+  List<AnimationTitle> _animations = [];
   List<ProviderTitle> _results = [];
   String? _error;
   bool _busy = false, _searched = false;
@@ -32,25 +38,51 @@ class _ProviderBrowserState extends State<ProviderBrowser> {
       _error = null;
       _searched = true;
       _results = [];
+      _animations = [];
     });
-    try {
-      final results = await _catalog.search(term);
-      if (mounted && generation == _generation) {
-        setState(() => _results = results);
-      }
-    } catch (error) {
-      if (mounted && generation == _generation) {
-        setState(() => _error = error.toString());
-      }
-    } finally {
-      if (mounted && generation == _generation) setState(() => _busy = false);
+    String? animeError, animationError;
+    await Future.wait<void>([
+      if (_catalog case final catalog?)
+        catalog
+            .search(term)
+            .then<void>(
+              (results) {
+                if (mounted && generation == _generation) {
+                  setState(() => _results = results);
+                }
+              },
+              onError: (Object error) {
+                animeError = error.toString();
+              },
+            ),
+      _animationCatalog
+          .search(term)
+          .then<void>(
+            (results) {
+              if (mounted && generation == _generation) {
+                setState(() => _animations = results);
+              }
+            },
+            onError: (Object error) {
+              animationError = error.toString();
+            },
+          ),
+    ]);
+    if (mounted && generation == _generation) {
+      setState(() {
+        _busy = false;
+        if (_results.isEmpty && _animations.isEmpty) {
+          _error = animeError ?? animationError;
+        }
+      });
     }
   }
 
   @override
   void dispose() {
     _generation++;
-    _catalog.close();
+    _catalog?.close();
+    _animationCatalog.close();
     _query.dispose();
     _queryFocus.dispose();
     super.dispose();
@@ -58,7 +90,9 @@ class _ProviderBrowserState extends State<ProviderBrowser> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Find your next watch')),
+    appBar: AppBar(
+      title: Text(widget.officialOnly ? 'AniDeck' : 'Find your next watch'),
+    ),
     body: SafeArea(
       child: Center(
         child: ConstrainedBox(
@@ -67,7 +101,7 @@ class _ProviderBrowserState extends State<ProviderBrowser> {
             padding: const EdgeInsets.all(20),
             children: [
               const Text(
-                'ANIKOTO',
+                'DISCOVER',
                 style: TextStyle(
                   color: Color(0xffbba5ff),
                   letterSpacing: 2,
@@ -76,14 +110,21 @@ class _ProviderBrowserState extends State<ProviderBrowser> {
                 ),
               ),
               const SizedBox(height: 10),
-              const Text(
-                'Find it. Press play.',
-                style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800),
+              Text(
+                widget.officialOnly
+                    ? 'Find your next watch'
+                    : 'Find it. Press play.',
+                style: const TextStyle(
+                  fontSize: 30,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
               const SizedBox(height: 8),
-              const Text(
-                'Choose the exact season from this source.',
-                style: TextStyle(color: Color(0xffb4afc2), height: 1.5),
+              Text(
+                widget.officialOnly
+                    ? 'Browse episode guides and open official sites when available.'
+                    : 'Find a title, choose your season, and make it your next watch.',
+                style: const TextStyle(color: Color(0xffb4afc2), height: 1.5),
               ),
               const SizedBox(height: 24),
               TextField(
@@ -92,7 +133,7 @@ class _ProviderBrowserState extends State<ProviderBrowser> {
                 textInputAction: TextInputAction.search,
                 onSubmitted: (_) => _search(),
                 decoration: InputDecoration(
-                  labelText: 'Search anime',
+                  labelText: 'Search anime and animation',
                   hintText: 'Title or season',
                   prefixIcon: const Icon(Icons.search_rounded),
                   border: OutlineInputBorder(
@@ -110,9 +151,37 @@ class _ProviderBrowserState extends State<ProviderBrowser> {
               ),
               const SizedBox(height: 24),
               if (_error != null) _Notice(message: _error!),
-              if (!_busy && _error == null && _searched && _results.isEmpty)
+              if (!_busy &&
+                  _error == null &&
+                  _searched &&
+                  _results.isEmpty &&
+                  _animations.isEmpty)
                 const _Notice(
                   message: 'No titles found on this source. Try another name.',
+                ),
+              for (final title in _animations)
+                Card(
+                  child: ListTile(
+                    title: Text(title.name),
+                    subtitle: Text(
+                      [
+                        title.year,
+                        title.channel,
+                      ].where((part) => part.isNotEmpty).join(" · "),
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () {
+                      _queryFocus.unfocus();
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => AnimationDetails(
+                            title: title,
+                            catalog: _animationCatalog,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ),
               for (final title in _results)
                 Padding(
