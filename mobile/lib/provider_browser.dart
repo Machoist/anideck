@@ -28,6 +28,16 @@ class _ProviderBrowserState extends State<ProviderBrowser> {
   String? _error;
   bool _busy = false, _searched = false;
   int _generation = 0;
+
+  void _openWatchlist() {
+    _queryFocus.unfocus();
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => CatalogWatchlistPage(catalog: _animationCatalog),
+      ),
+    );
+  }
+
   Future<void> _search() async {
     final term = _query.text.trim();
     if (term.length < 2 || _busy) return;
@@ -92,6 +102,14 @@ class _ProviderBrowserState extends State<ProviderBrowser> {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
       title: Text(widget.officialOnly ? 'AniDeck' : 'Find your next watch'),
+      actions: [
+        if (widget.officialOnly)
+          IconButton(
+            tooltip: 'My list',
+            onPressed: _openWatchlist,
+            icon: const Icon(Icons.bookmarks_outlined),
+          ),
+      ],
     ),
     body: SafeArea(
       child: Center(
@@ -177,6 +195,9 @@ class _ProviderBrowserState extends State<ProviderBrowser> {
                           builder: (_) => AnimationDetails(
                             title: title,
                             catalog: _animationCatalog,
+                            watchlist: widget.officialOnly
+                                ? CatalogWatchlist.instance
+                                : null,
                           ),
                         ),
                       );

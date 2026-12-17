@@ -6,8 +6,42 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
+  test(
+    'catalog watchlist restores exact titles and supports removal',
+    () async {
+      sqfliteFfiInit();
+      final db = await databaseFactoryFfi.openDatabase(
+        inMemoryDatabasePath,
+        options: OpenDatabaseOptions(
+          version: 1,
+          onCreate: CatalogWatchlist.createSchema,
+        ),
+      );
+      addTearDown(db.close);
+      final watchlist = CatalogWatchlist(open: () async => db);
+      final title = AnimationTitle(
+        id: 41,
+        name: 'Test anime',
+        year: '2024',
+        channel: 'Example',
+        synopsis: 'A < B & C',
+        official: Uri.https('example.com', '/show'),
+      );
+      await watchlist.setSaved(title, true);
+      await watchlist.setSaved(title, true);
+      final reopened = CatalogWatchlist(open: () async => db);
+      final saved = (await reopened.titles()).single;
+      expect(saved.id, title.id);
+      expect(saved.synopsis, title.synopsis);
+      expect(saved.official, title.official);
+      await reopened.setSaved(title, false);
+      expect(await watchlist.contains(title.id), isFalse);
+    },
+  );
+
   test(
     'filters live-action and loads seasons by exact catalog identity',
     () async {

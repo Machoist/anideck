@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:html/parser.dart' as html;
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as path;
+import 'package:sqflite/sqflite.dart';
 
 import 'poster_artwork.dart';
 
@@ -188,21 +190,163 @@ class AnimationEpisode {
   }
 }
 
+class CatalogWatchlist {
+  CatalogWatchlist({Future<Database> Function()? open})
+    : _open = open ?? _openDefault;
+
+  static final instance = CatalogWatchlist();
+  final Future<Database> Function() _open;
+
+  static Future<Database> _openDefault() async => openDatabase(
+    path.join(await getDatabasesPath(), 'anideck-catalog-watchlist-v1.db'),
+    version: 1,
+    onCreate: createSchema,
+  );
+
+  static Future<void> createSchema(Database db, int version) => db.execute(
+    'CREATE TABLE watchlist (id INTEGER PRIMARY KEY, title TEXT NOT NULL)',
+  );
+
+  Future<void> setSaved(AnimationTitle title, bool saved) async {
+    final db = await _open();
+    if (!saved) {
+      await db.delete('watchlist', where: 'id = ?', whereArgs: [title.id]);
+      return;
+    }
+    await db.insert('watchlist', {
+      'id': title.id,
+      'title': jsonEncode({
+        'id': title.id,
+        'name': title.name,
+        'type': 'Animation',
+        'premiered': title.year,
+        'network': {'name': title.channel},
+        'summary': const HtmlEscape().convert(title.synopsis),
+        'officialSite': title.official?.toString(),
+        'image': {'medium': title.poster?.toString()},
+      }),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<bool> contains(int id) async => (await (await _open()).query(
+    'watchlist',
+    columns: ['id'],
+    where: 'id = ?',
+    whereArgs: [id],
+  )).isNotEmpty;
+
+  Future<List<AnimationTitle>> titles() async =>
+      (await (await _open()).query('watchlist', orderBy: 'id'))
+          .map(
+            (row) => AnimationTitle.parse(jsonDecode(row['title'] as String)),
+          )
+          .whereType<AnimationTitle>()
+          .toList();
+}
+
+class CatalogWatchlistPage extends StatefulWidget {
+  const CatalogWatchlistPage({super.key, required this.catalog});
+
+  final AnimationCatalog catalog;
+
+  @override
+  State<CatalogWatchlistPage> createState() => _CatalogWatchlistPageState();
+}
+
+class _CatalogWatchlistPageState extends State<CatalogWatchlistPage> {
+  final _watchlist = CatalogWatchlist.instance;
+  late var _titles = _watchlist.titles();
+
+  void _reload() => setState(() => _titles = _watchlist.titles());
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('My list')),
+    body: SafeArea(
+      child: FutureBuilder<List<AnimationTitle>>(
+        future: _titles,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return Center(
+              child: TextButton(
+                onPressed: _reload,
+                child: const Text('Retry loading My list'),
+              ),
+            );
+          }
+          if (!snapshot.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          final titles = snapshot.data!;
+          if (titles.isEmpty) {
+            return const Center(child: Text('Your watchlist is empty.'));
+          }
+          return ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              for (final title in titles)
+                ListTile(
+                  title: Text(title.name),
+                  subtitle: Text(title.year),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () async {
+                    await Navigator.of(context).push<void>(
+                      MaterialPageRoute(
+                        builder: (_) => AnimationDetails(
+                          title: title,
+                          catalog: widget.catalog,
+                          watchlist: _watchlist,
+                        ),
+                      ),
+                    );
+                    if (mounted) _reload();
+                  },
+                ),
+            ],
+          );
+        },
+      ),
+    ),
+  );
+}
+
 class AnimationDetails extends StatefulWidget {
   const AnimationDetails({
     super.key,
     required this.title,
     required this.catalog,
+    this.watchlist,
   });
 
   final AnimationTitle title;
   final AnimationCatalog catalog;
+  final CatalogWatchlist? watchlist;
 
   @override
   State<AnimationDetails> createState() => _AnimationDetailsState();
 }
 
 class _AnimationDetailsState extends State<AnimationDetails> {
+  late Future<bool>? _saved = widget.watchlist?.contains(widget.title.id);
+  bool _saving = false;
+
+  Future<void> _save(bool saved) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await widget.watchlist!.setSaved(widget.title, saved);
+      if (mounted) setState(() => _saved = Future.value(saved));
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Couldn’t update My list.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
   late Future<List<AnimationEpisode>> _episodes = widget.catalog.episodes(
     widget.title.id,
   );
@@ -262,6 +406,35 @@ class _AnimationDetailsState extends State<AnimationDetails> {
                   )
                 else
                   const Text('No official watch link listed.'),
+                if (_saved case final saved?)
+                  FutureBuilder<bool>(
+                    future: saved,
+                    builder: (context, snapshot) {
+                      if (snapshot.hasError) {
+                        return TextButton(
+                          onPressed: () => setState(
+                            () => _saved = widget.watchlist!.contains(title.id),
+                          ),
+                          child: const Text('Retry loading My list'),
+                        );
+                      }
+                      return OutlinedButton(
+                        onPressed: _saving || !snapshot.hasData
+                            ? null
+                            : () => _save(!snapshot.data!),
+                        child: Text(
+                          snapshot.data == true
+                              ? 'Remove from My list'
+                              : 'Add to My list',
+                        ),
+                      );
+                    },
+                  ),
+                if (widget.watchlist != null)
+                  TextButton(
+                    onPressed: () => _open(Uri.https('www.tvmaze.com', '/')),
+                    child: const Text('Catalog data by TVmaze'),
+                  ),
                 const SizedBox(height: 16),
                 Text('Episodes', style: Theme.of(context).textTheme.titleLarge),
                 FutureBuilder<List<AnimationEpisode>>(
