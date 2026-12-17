@@ -77,12 +77,14 @@ jobs:
           defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
+          device_hub="$(xcode-select -p)/Applications/DeviceHub.app"
+          if [ -d "$device_hub" ]; then
+            open -a "$device_hub"
+          fi
           export DUOCTL_UDID="$udid"
           tool="$RUNNER_TEMP/duoctl"
           git clone --quiet https://github.com/skarol/duoctl.git "$tool"
           git -C "$tool" checkout --quiet --detach c6ff3e961a9858fb061907448e702d7d1617dc4a
-          "$tool/bin/duoctl" close
-          "$tool/bin/duoctl" rotate portrait
           log="$RUNNER_TEMP/anideck-duo.log"
           flutter test --no-pub --reporter expanded --dart-define=ANIDECK_DIAGNOSTICS=false --dart-define=ANIDECK_TEST_DUO_FOLD=true integration_test/ios_guest_smoke_test.dart -d "$udid" > >(tee "$log") 2>&1 &
           pid=$!
@@ -94,6 +96,7 @@ jobs:
             done
           }
           wait_for_marker ANIDECK_DUO_OPEN
+          "$tool/bin/duoctl" state | jq -e '.activeScreen == "cover"'
           "$tool/bin/duoctl" open
           wait_for_marker ANIDECK_DUO_CLOSE
           "$tool/bin/duoctl" close
