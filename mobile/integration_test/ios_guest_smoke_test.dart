@@ -87,9 +87,10 @@ void main() {
     }
 
     await verifyKeyboard();
-    if (const bool.fromEnvironment('ANIDECK_TEST_DUO_FOLD')) {
+    const duo = bool.fromEnvironment('ANIDECK_TEST_DUO_FOLD');
+    final outerWidth = width();
+    if (duo) {
       const draft = 'Fullmetal Alchemist';
-      final outerWidth = width();
       final fieldState = tester.state<EditableTextState>(field);
       fieldState.widget.controller.text = draft;
       debugPrint('ANIDECK_DUO_OPEN coverWidth=$outerWidth');
@@ -118,42 +119,50 @@ void main() {
       expect(tester.state<EditableTextState>(field), same(fieldState));
       expect(fieldState.widget.controller.text, draft);
       await verifyKeyboard();
+    }
 
-      fieldState.widget.focusNode.unfocus();
-      final episodeCatalog = AnimationCatalog(
-        client: MockClient((request) async {
-          expect(request.url.path, '/shows/37196/episodes');
-          return http.Response(
-            jsonEncode([
-              for (var number = 1; number <= 36; number++)
-                {
-                  'id': number,
-                  'name': 'Chapter $number',
-                  'season': 1,
-                  'number': number,
-                },
-            ]),
-            200,
-          );
-        }),
-      );
-      addTearDown(episodeCatalog.close);
-      const title = AnimationTitle(
-        id: 37196,
-        name: 'Invincible',
-        year: '2021',
-        channel: 'Prime Video',
-        synopsis: '',
-      );
-      Navigator.of(tester.element(catalog)).push<void>(
-        MaterialPageRoute(
-          builder: (_) =>
-              AnimationDetails(title: title, catalog: episodeCatalog),
+    tester.widget<EditableText>(field).focusNode.unfocus();
+    final episodeCatalog = AnimationCatalog(
+      client: MockClient((request) async {
+        expect(request.url.path, '/shows/37196/episodes');
+        return http.Response(
+          jsonEncode([
+            for (var number = 1; number <= 36; number++)
+              {
+                'id': number,
+                'name': 'Chapter $number',
+                'season': 1,
+                'number': number,
+              },
+          ]),
+          200,
+        );
+      }),
+    );
+    addTearDown(episodeCatalog.close);
+    const title = AnimationTitle(
+      id: 37196,
+      name: 'Invincible',
+      year: '2021',
+      channel: 'Prime Video',
+      synopsis: '',
+    );
+    final watchlist = CatalogWatchlist.instance;
+    await tester.runAsync(() => watchlist.setSaved(title, false));
+    final navigator = Navigator.of(tester.element(catalog));
+    navigator.push<void>(
+      MaterialPageRoute(
+        builder: (_) => AnimationDetails(
+          title: title,
+          catalog: episodeCatalog,
+          watchlist: watchlist,
         ),
-      );
-      final detail = find.byType(AnimationDetails);
-      await waitFor([find.text('Chapter 1')]);
-      await tester.pumpAndSettle();
+      ),
+    );
+    final detail = find.byType(AnimationDetails);
+    await waitFor([find.text('Chapter 1')]);
+    await tester.pumpAndSettle();
+    if (duo) {
       final detailState = tester.state(detail);
       final guide = find.descendant(
         of: detail,
@@ -201,5 +210,31 @@ void main() {
       await tester.pumpAndSettle();
       verifyGuide();
     }
+    Future<void> tapText(String label) async {
+      final button = find.text(label);
+      await waitFor([button]);
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pump();
+    }
+
+    await tapText('Add to My list');
+    await waitFor([find.text('Remove from My list')]);
+    navigator.pop();
+    await tester.pumpAndSettle();
+    navigator.push<void>(
+      MaterialPageRoute(
+        builder: (_) => CatalogWatchlistPage(catalog: episodeCatalog),
+      ),
+    );
+    await waitFor([find.text(title.name)]);
+    await tapText(title.name);
+    await waitFor([find.text('Chapter 1')]);
+    expect(tester.widget<AnimationDetails>(detail).title.id, title.id);
+    await tapText('Remove from My list');
+    await waitFor([find.text('Add to My list')]);
+    navigator.pop();
+    await waitFor([find.text('Your watchlist is empty.')]);
+    debugPrint('ANIDECK_WATCHLIST_VERIFIED');
   }, skip: defaultTargetPlatform != TargetPlatform.iOS);
 }
