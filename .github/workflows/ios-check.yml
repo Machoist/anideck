@@ -1,0 +1,110 @@
+name: iPhone simulator check
+
+on:
+  workflow_dispatch:
+    inputs:
+      iphone_duo:
+        description: Also require an iPhone Duo simulator and the iOS 27.1 SDK
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/ios-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    name: iOS simulator (${{ matrix.device }})
+    runs-on: xcode-27
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ${{ fromJSON((github.event_name == 'pull_request' || inputs.iphone_duo) && '["standard","duo"]' || '["standard"]') }}
+    defaults:
+      run:
+        working-directory: mobile
+    env:
+      FLUTTER_VERSION: 3.50.1
+      FLUTTER_REVISION: ae9b586f34a8443573f82ef57c3bf914a908cbf7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Verify toolchain and install locked dependencies
+        run: |
+          xcodebuild -version
+          test "$(flutter --version --machine | jq -r .frameworkRevision)" = "$FLUTTER_REVISION"
+          flutter pub get --enforce-lockfile
+      - name: Prepare the iOS simulator build and resolve Swift packages
+        run: flutter build ios --simulator --debug --no-pub --dart-define=ANIDECK_DIAGNOSTICS=false
+      - name: Boot an available iPhone simulator
+        if: matrix.device == 'standard'
+        id: simulator
+        run: |
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+          udid="$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select((.deviceTypeIdentifier // "") | startswith("com.apple.CoreSimulator.SimDeviceType.iPhone-")) | select((.name | startswith("iPhone Duo")) | not)][0].udid // empty')"
+          test -n "$udid"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+      - name: Verify native app metadata and guest startup
+        if: matrix.device == 'standard'
+        timeout-minutes: 25
+        env:
+          IPHONE_SIMULATOR: ${{ steps.simulator.outputs.udid }}
+        run: flutter test --no-pub --dart-define=ANIDECK_DIAGNOSTICS=false integration_test/ios_guest_smoke_test.dart -d "$IPHONE_SIMULATOR"
+      - name: Verify iPhone Duo guest startup
+        if: matrix.device == 'duo'
+        timeout-minutes: 32
+        run: |
+          sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          if ! awk -v sdk="$sdk" 'BEGIN { split(sdk, v, "."); exit !(v[1] > 27 || (v[1] == 27 && v[2] >= 1)) }'; then
+            echo "::error::iPhone Duo requires the iOS 27.1 simulator SDK or later. Found $sdk."
+            exit 1
+          fi
+          udid="$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone Duo"))][0].udid // empty')"
+          if [ -z "$udid" ]; then
+            echo "::error::No available iPhone Duo simulator on this runner."
+            exit 1
+          fi
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          device_hub="$(xcode-select -p)/Applications/DeviceHub.app"
+          if [ -d "$device_hub" ]; then
+            open -a "$device_hub"
+          fi
+          export DUOCTL_UDID="$udid"
+          tool="$RUNNER_TEMP/duoctl"
+          git clone --quiet https://github.com/skarol/duoctl.git "$tool"
+          git -C "$tool" checkout --quiet --detach c6ff3e961a9858fb061907448e702d7d1617dc4a
+          log="$RUNNER_TEMP/anideck-duo.log"
+          touch "$log"
+          flutter test --no-pub --reporter expanded --dart-define=ANIDECK_DIAGNOSTICS=false --dart-define=ANIDECK_TEST_DUO_FOLD=true integration_test/ios_guest_smoke_test.dart -d "$udid" > >(tee "$log") 2>&1 &
+          pid=$!
+          trap 'status=$?; kill "$pid" 2>/dev/null || true; exit "$status"' EXIT
+          wait_for_marker() {
+            until grep -q "$1" "$log"; do
+              kill -0 "$pid" 2>/dev/null || return 1
+              sleep 0.2
+            done
+          }
+          wait_for_marker ANIDECK_DUO_OPEN
+          "$tool/bin/duoctl" state | jq -e '.activeScreen == "cover"'
+          "$tool/bin/duoctl" open
+          wait_for_marker ANIDECK_DUO_CLOSE
+          "$tool/bin/duoctl" close
+          wait_for_marker ANIDECK_DUO_TITLE_OPEN
+          "$tool/bin/duoctl" open
+          wait_for_marker ANIDECK_DUO_TITLE_CLOSE
+          "$tool/bin/duoctl" close
+          wait "$pid"

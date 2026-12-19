@@ -6,6 +6,7 @@ import 'provider_browser.dart';
 import 'library_page.dart';
 import 'mobile_home.dart';
 import 'onboarding.dart';
+import 'mobile_platform.dart';
 export 'mobile_home.dart' show PreviewHome;
 
 import 'package:flutter/foundation.dart' show kIsWeb, kDebugMode;
@@ -26,7 +27,7 @@ class AniDeckMobile extends StatelessWidget {
   final bool onboarding;
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'AniDeck Mobile Preview',
+    title: 'AniDeck',
     debugShowCheckedModeBanner: false,
     theme: ThemeData(
       brightness: Brightness.dark,
@@ -53,6 +54,25 @@ class AniDeckMobile extends StatelessWidget {
         brightness: Brightness.dark,
         surface: const Color(0xff201e2b),
       ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: const Color(0xff201e27),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 18,
+          vertical: 16,
+        ),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: const BorderSide(color: Color(0xff393440)),
+        ),
+      ),
+      chipTheme: ChipThemeData(
+        backgroundColor: const Color(0xff211f28),
+        selectedColor: const Color(0xff40374f),
+        side: const BorderSide(color: Color(0xff3a3443)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        labelStyle: const TextStyle(fontSize: 12),
+      ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
           backgroundColor: accent,
@@ -67,13 +87,17 @@ class AniDeckMobile extends StatelessWidget {
     home: home ?? (onboarding ? OnboardingGate(home: _home()) : _home()),
   );
 
-  Widget _home() => PreviewHome(
-    onSamples: !mobileDiagnosticsEnabled
-        ? null
-        : (context) => Navigator.of(context).push(
-            MaterialPageRoute<void>(builder: (_) => const PlaybackSamples()),
-          ),
-  );
+  Widget _home() => isIosStoreBuild
+      ? const ProviderBrowser(officialOnly: true)
+      : PreviewHome(
+          onSamples: !mobileDiagnosticsEnabled
+              ? null
+              : (context) => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const PlaybackSamples(),
+                  ),
+                ),
+        );
 }
 
 class PlaybackSamples extends StatelessWidget {

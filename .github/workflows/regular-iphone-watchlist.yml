@@ -1,0 +1,56 @@
+name: Regular iPhone watchlist diagnostics
+
+on:
+  push:
+    branches: [ios-simulator-coverage]
+    paths: [.github/workflows/regular-iphone-watchlist.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  watchlist:
+    runs-on: xcode-27
+    timeout-minutes: 55
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.1
+          channel: stable
+          cache: true
+      - name: Prepare the iOS build
+        run: |
+          xcodebuild -version
+          test "$(flutter --version --machine | jq -r .frameworkRevision)" = ae9b586f34a8443573f82ef57c3bf914a908cbf7
+          flutter pub get --enforce-lockfile
+          flutter build ios --simulator --debug --no-pub --dart-define=ANIDECK_DIAGNOSTICS=false
+      - name: Boot iPhone 18 Pro
+        id: simulator
+        run: |
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+          udid="$(xcrun simctl list devices available -j | jq -er '[.devices[][] | select(.name == "iPhone 18 Pro")][0].udid')"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+      - name: Verify the native watchlist
+        timeout-minutes: 38
+        env:
+          IPHONE_SIMULATOR: ${{ steps.simulator.outputs.udid }}
+        run: |
+          set -o pipefail
+          flutter test --verbose --reporter expanded --no-pub --dart-define=ANIDECK_DIAGNOSTICS=false \
+            integration_test/ios_guest_smoke_test.dart -d "$IPHONE_SIMULATOR" \
+            2>&1 | tee "$RUNNER_TEMP/regular-iphone-test.log"
+      - name: Upload Flutter diagnostic log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regular-iphone-test-log
+          path: ${{ runner.temp }}/regular-iphone-test.log
+          if-no-files-found: ignore
